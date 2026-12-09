@@ -278,7 +278,7 @@ private class MercuryChatPanel(private val project: Project) : JPanel(BorderLayo
         fun refreshChatPicker() {
             val chats = chatStore.chats()
             chatPicker.removeAllItems()
-            chats.forEach { chatPicker.addItem(chat.title) }
+            chats.forEach { chat -> chatPicker.addItem(chat.title) }
             val selectedIndex = chats.indexOfFirst { it.id == chatStore.activeChatId() }
             if (selectedIndex >= 0) chatPicker.selectedIndex = selectedIndex
             renameChat.isEnabled = chats.isNotEmpty()
