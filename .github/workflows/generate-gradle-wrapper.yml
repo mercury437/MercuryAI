@@ -22,7 +22,7 @@ jobs:
       - name: Install Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.14.3'
+          gradle-version: '9.2.1'
 
       - name: Generate wrapper files
         shell: bash
@@ -31,7 +31,7 @@ jobs:
           cd /tmp/gradle-wrapper-bootstrap
           printf "rootProject.name = 'wrapper-bootstrap'\\n" > settings.gradle
           printf "tasks.register('placeholder')\\n" > build.gradle
-          gradle wrapper --gradle-version 8.14.3 --distribution-type bin
+          gradle wrapper --gradle-version 9.2.1 --distribution-type bin
           cd "$GITHUB_WORKSPACE"
           mkdir -p gradle/wrapper
           cp /tmp/gradle-wrapper-bootstrap/gradlew .
@@ -49,6 +49,6 @@ jobs:
           if git diff --cached --quiet; then
             echo "Wrapper files are already up to date."
           else
-            git commit -m "Add Gradle Wrapper"
+            git commit -m "Upgrade Gradle Wrapper to 9.2.1"
             git push
           fi
