@@ -19,7 +19,7 @@ repositories {
 
 dependencies {
     intellijPlatform {
-        pycharmProfessional("2023.3")
+        pycharmProfessional("2023.3.4")
         pluginVerifier()
         zipSigner()
     }
