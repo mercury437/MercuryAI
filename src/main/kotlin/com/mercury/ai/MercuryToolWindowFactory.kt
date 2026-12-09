@@ -12,11 +12,13 @@ import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.Font
 import java.awt.GridLayout
+import java.awt.Toolkit
 import javax.swing.BorderFactory
 import javax.swing.Box
 import javax.swing.BoxLayout
 import javax.swing.JButton
 import javax.swing.JLabel
+import javax.swing.JEditorPane
 import javax.swing.JPanel
 import javax.swing.JScrollPane
 import javax.swing.JTextArea
@@ -401,31 +403,86 @@ private class MercuryChatPanel(private val project: Project) : JPanel(BorderLayo
     }
 
     private fun addMessage(target: JPanel, author: String, message: String) {
-        val card = JPanel(BorderLayout(0, 5))
-        card.background = MercuryTheme.surface
+        val isMercury = author == "Mercury"
+        val row = JPanel(FlowLayout(if (isMercury) FlowLayout.LEFT else FlowLayout.RIGHT, 0, 0))
+        row.background = MercuryTheme.background
+        row.alignmentX = LEFT_ALIGNMENT
+        row.maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
+
+        val card = JPanel(BorderLayout(0, 8))
+        card.background = if (isMercury) MercuryTheme.surface else MercuryTheme.surfaceRaised
         card.border = BorderFactory.createCompoundBorder(
-            BorderFactory.createLineBorder(MercuryTheme.border),
-            BorderFactory.createEmptyBorder(9, 10, 9, 10)
+            BorderFactory.createLineBorder(if (isMercury) MercuryTheme.border else Color(0x4A, 0x40, 0x68)),
+            BorderFactory.createEmptyBorder(10, 11, 10, 11)
         )
-        card.alignmentX = LEFT_ALIGNMENT
+        card.preferredSize = Dimension(310, 100)
+        card.maximumSize = Dimension(310, Int.MAX_VALUE)
+
+        val header = JPanel(BorderLayout(8, 0))
+        header.isOpaque = false
         val name = JLabel(author)
         name.font = Font("Dialog", Font.BOLD, 10)
-        name.foreground = if (author == "Mercury") MercuryTheme.accentText else MercuryTheme.text
-        val body = JTextArea(message)
-        body.font = Font("Dialog", Font.PLAIN, 11)
-        body.foreground = MercuryTheme.text
-        body.background = MercuryTheme.surface
-        body.lineWrap = true
-        body.wrapStyleWord = true
+        name.foreground = if (isMercury) MercuryTheme.accentText else MercuryTheme.text
+        header.add(name, BorderLayout.WEST)
+
+        val copy = JButton(if (russian) "Копировать" else "Copy")
+        copy.font = Font("Dialog", Font.PLAIN, 9)
+        copy.foreground = MercuryTheme.muted
+        copy.background = card.background
+        copy.isFocusPainted = false
+        copy.border = BorderFactory.createEmptyBorder(2, 5, 2, 5)
+        copy.addActionListener {
+            Toolkit.getDefaultToolkit().systemClipboard.setContents(java.awt.datatransfer.StringSelection(message), null)
+            copy.text = if (russian) "Скопировано" else "Copied"
+        }
+        header.add(copy, BorderLayout.EAST)
+
+        val body = JEditorPane()
+        body.contentType = "text/html"
         body.isEditable = false
         body.isFocusable = false
-        body.border = BorderFactory.createEmptyBorder()
-        card.add(name, BorderLayout.NORTH)
+        body.isOpaque = false
+        body.putClientProperty(JEditorPane.HONOR_DISPLAY_PROPERTIES, true)
+        body.font = Font("Dialog", Font.PLAIN, 11)
+        body.foreground = MercuryTheme.text
+        body.text = markdownToHtml(message)
+        val estimatedLines = maxOf(message.lines().size, (message.length / 43) + 1)
+        body.preferredSize = Dimension(286, maxOf(28, estimatedLines * 17 + 8))
+
+        card.add(header, BorderLayout.NORTH)
         card.add(body, BorderLayout.CENTER)
-        card.maximumSize = Dimension(Int.MAX_VALUE, 180)
-        target.add(card)
+        row.add(card)
+        target.add(row)
         target.add(Box.createVerticalStrut(9))
     }
+
+    private fun markdownToHtml(markdown: String): String {
+        val codeBlocks = mutableListOf<String>()
+        var html = Regex("(?s)\u0060\u0060\u0060([\\w+-]*)\\n?(.*?)\u0060\u0060\u0060").replace(markdown) { match ->
+            val code = escapeHtml(match.groupValues[2].trimEnd())
+            val index = codeBlocks.size
+            codeBlocks.add("<pre style='background:#11131A;color:#D9D5F5;padding:9px;border:1px solid #383342;border-radius:6px;white-space:pre-wrap;font-family:monospace;'>$code</pre>")
+            "@@MERCURY_CODE_$index@@"
+        }
+        html = escapeHtml(html)
+        html = Regex("\\*\\*(.+?)\\*\\*").replace(html, "<b>$1</b>")
+        html = Regex("\\*(.+?)\\*").replace(html, "<i>$1</i>")
+        html = Regex("`([^`]+)`").replace(html,
+            "<code style='background:#302B3D;color:#D0C7FF;padding:2px 4px;'>$1</code>")
+        html = html.replace(Regex("^### (.+)$", RegexOption.MULTILINE), "<b style='color:#C5BCFF;font-size:12px;'>$1</b>")
+        html = html.replace(Regex("^## (.+)$", RegexOption.MULTILINE), "<b style='color:#C5BCFF;font-size:13px;'>$1</b>")
+        html = html.replace(Regex("^# (.+)$", RegexOption.MULTILINE), "<b style='color:#E5E7EB;font-size:15px;'>$1</b>")
+        html = html.replace(Regex("(?m)^[-*] (.+)$"), "&#8226; $1")
+        html = html.replace("\n", "<br>")
+        codeBlocks.forEachIndexed { index, block -> html = html.replace("@@MERCURY_CODE_$index@@", block) }
+        return "<html><body style='margin:0;background:transparent;color:#E5E7EB;font-family:Dialog,Arial,sans-serif;font-size:11px;'>$html</body></html>"
+    }
+
+    private fun escapeHtml(value: String): String = value
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
 
     private fun createInfoPage(titleText: String, subtitleText: String, cardTitle: String, description: String): JPanel {
         val panel = JPanel()
