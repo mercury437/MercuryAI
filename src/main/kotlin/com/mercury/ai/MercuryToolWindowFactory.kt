@@ -488,25 +488,114 @@ private class MercuryChatPanel(private val project: Project) : JPanel(BorderLayo
     }
 
     private fun markdownToHtml(markdown: String): String {
-        val codeBlocks = mutableListOf<String>()
-        var html = Regex("(?s)\u0060\u0060\u0060([\\w+-]*)\\n?(.*?)\u0060\u0060\u0060").replace(markdown) { match ->
-            val code = escapeHtml(match.groupValues[2].trimEnd())
-            val index = codeBlocks.size
-            codeBlocks.add("<pre style='background:#11131A;color:#D9D5F5;padding:9px;border:1px solid #383342;border-radius:6px;white-space:pre-wrap;font-family:monospace;'>$code</pre>")
-            "@@MERCURY_CODE_$index@@"
+        val output = StringBuilder()
+        val lines = markdown.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        var index = 0
+        var inCode = false
+        var codeLanguage = ""
+        val code = StringBuilder()
+        var inList = false
+
+        fun closeList() {
+            if (inList) {
+                output.append("</ul>")
+                inList = false
+            }
         }
-        html = escapeHtml(html)
+
+        while (index < lines.size) {
+            val line = lines[index]
+            if (line.trimStart().startsWith("```")) {
+                if (!inCode) {
+                    closeList()
+                    inCode = true
+                    codeLanguage = line.trim().removePrefix("```").trim()
+                    code.clear()
+                } else {
+                    val label = if (codeLanguage.isBlank()) "CODE" else escapeHtml(codeLanguage.uppercase())
+                    output.append("<div style='margin:7px 0 3px 0;padding:4px 8px;background:#191722;color:#A99BF2;font-size:9px;font-weight:bold;'>")
+                    output.append(label)
+                    output.append("</div><pre style='margin:0 0 9px 0;padding:9px;background:#101219;color:#D9D5F5;border:1px solid #383342;font-family:monospace;font-size:10px;white-space:pre-wrap;'>")
+                    output.append(escapeHtml(code.toString().trimEnd()))
+                    output.append("</pre>")
+                    inCode = false
+                }
+                index++
+                continue
+            }
+            if (inCode) {
+                code.append(line).append("\n")
+                index++
+                continue
+            }
+
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) {
+                closeList()
+                index++
+                continue
+            }
+
+            val heading = Regex("^(#{1,3})\\s+(.+)$").matchEntire(trimmed)
+            val bullet = Regex("^[-*+]\\s+(.+)$").matchEntire(trimmed)
+            val numbered = Regex("^\\d+[.)]\\s+(.+)$").matchEntire(trimmed)
+
+            when {
+                heading != null -> {
+                    closeList()
+                    val level = heading.groupValues[1].length
+                    val size = when (level) { 1 -> 15; 2 -> 13; else -> 12 }
+                    output.append("<div style='margin:7px 0 4px 0;color:#C5BCFF;font-size:")
+                        .append(size).append("px;font-weight:bold;'>")
+                        .append(renderInlineMarkdown(heading.groupValues[2])).append("</div>")
+                }
+                bullet != null -> {
+                    if (!inList) {
+                        output.append("<ul style='margin:3px 0 5px 16px;padding:0;'>")
+                        inList = true
+                    }
+                    output.append("<li style='margin:2px 0;'>")
+                        .append(renderInlineMarkdown(bullet.groupValues[1])).append("</li>")
+                }
+                numbered != null -> {
+                    closeList()
+                    output.append("<div style='margin:2px 0 2px 8px;'>")
+                        .append(renderInlineMarkdown(trimmed)).append("</div>")
+                }
+                trimmed.startsWith("> ") -> {
+                    closeList()
+                    output.append("<div style='margin:5px 0;padding:5px 8px;border-left:3px solid #7666D6;color:#AEB2C0;background:#191722;'>")
+                        .append(renderInlineMarkdown(trimmed.removePrefix("> "))).append("</div>")
+                }
+                trimmed == "---" || trimmed == "***" -> {
+                    closeList()
+                    output.append("<hr style='border:0;border-top:1px solid #383342;margin:7px 0;'>")
+                }
+                else -> {
+                    closeList()
+                    output.append("<div style='margin:2px 0;'>")
+                        .append(renderInlineMarkdown(trimmed)).append("</div>")
+                }
+            }
+            index++
+        }
+
+        if (inCode) {
+            output.append("<pre style='margin:0 0 9px 0;padding:9px;background:#101219;color:#D9D5F5;border:1px solid #383342;font-family:monospace;font-size:10px;white-space:pre-wrap;'>")
+            output.append(escapeHtml(code.toString().trimEnd()))
+            output.append("</pre>")
+        }
+        closeList()
+        return "<html><body style='margin:0;background:transparent;color:#E5E7EB;font-family:Dialog,Arial,sans-serif;font-size:11px;line-height:1.55;'>$output</body></html>"
+    }
+
+    private fun renderInlineMarkdown(value: String): String {
+        var html = escapeHtml(value)
         html = Regex("\\*\\*(.+?)\\*\\*").replace(html, "<b>$1</b>")
-        html = Regex("\\*(.+?)\\*").replace(html, "<i>$1</i>")
+        html = Regex("(?<!\\*)\\*([^*]+)\\*(?!\\*)").replace(html, "<i>$1</i>")
         html = Regex("`([^`]+)`").replace(html,
-            "<code style='background:#302B3D;color:#D0C7FF;padding:2px 4px;'>$1</code>")
-        html = html.replace(Regex("^### (.+)$", RegexOption.MULTILINE), "<b style='color:#C5BCFF;font-size:12px;'>$1</b>")
-        html = html.replace(Regex("^## (.+)$", RegexOption.MULTILINE), "<b style='color:#C5BCFF;font-size:13px;'>$1</b>")
-        html = html.replace(Regex("^# (.+)$", RegexOption.MULTILINE), "<b style='color:#E5E7EB;font-size:15px;'>$1</b>")
-        html = html.replace(Regex("(?m)^[-*] (.+)$"), "&#8226; $1")
-        html = html.replace("\n", "<br>")
-        codeBlocks.forEachIndexed { index, block -> html = html.replace("@@MERCURY_CODE_$index@@", block) }
-        return "<html><body style='margin:0;background:transparent;color:#E5E7EB;font-family:Dialog,Arial,sans-serif;font-size:11px;'>$html</body></html>"
+            "<code style='background:#302B3D;color:#D0C7FF;padding:2px 4px;font-family:monospace;'>$1</code>")
+        return html
     }
 
     private fun escapeHtml(value: String): String = value
