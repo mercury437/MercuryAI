@@ -1,6 +1,8 @@
 package com.mercury.ai
 
 import com.intellij.openapi.project.Project
+import javax.swing.JComboBox
+import javax.swing.JOptionPane
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
 import com.intellij.ui.content.ContentFactory
@@ -41,16 +43,16 @@ private enum class MercuryPage {
 
 class MercuryToolWindowFactory : ToolWindowFactory {
     override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
-        val panel = MercuryChatPanel()
+        val panel = MercuryChatPanel(project)
         val content = ContentFactory.getInstance().createContent(panel, "", false)
         toolWindow.contentManager.addContent(content)
     }
 }
 
-private class MercuryChatPanel : JPanel(BorderLayout()) {
+private class MercuryChatPanel(private val project: Project) : JPanel(BorderLayout()) {
+    private val chatStore = project.getService(MercuryChatStore::class.java)
     private var russian = true
     private var activePage = MercuryPage.CHAT
-    private val chatHistory = mutableListOf<Pair<String, String>>()
     private val pageHost = JPanel(BorderLayout())
     private val navButtons = mutableMapOf<MercuryPage, JButton>()
 
@@ -209,18 +211,49 @@ private class MercuryChatPanel : JPanel(BorderLayout()) {
     private fun createChatPage(): JPanel {
         val root = JPanel(BorderLayout(0, 10))
         root.background = MercuryTheme.background
-        root.border = BorderFactory.createEmptyBorder(15, 14, 12, 14)
+        root.border = BorderFactory.createEmptyBorder(12, 10, 10, 10)
 
-        val top = JPanel(BorderLayout())
+        val top = JPanel(BorderLayout(6, 6))
         top.isOpaque = false
-        val title = JLabel(if (russian) "Чат" else "Chat")
-        title.font = Font("Dialog", Font.BOLD, 17)
+        val title = JLabel(if (russian) "Чаты" else "Chats")
+        title.font = Font("Dialog", Font.BOLD, 16)
         title.foreground = MercuryTheme.text
+
+        val chatPicker = JComboBox<String>()
+        chatPicker.font = Font("Dialog", Font.PLAIN, 10)
+        chatPicker.background = MercuryTheme.surface
+        chatPicker.foreground = MercuryTheme.text
+        chatPicker.maximumRowCount = 12
+
         val newChat = JButton("+")
         styleButton(newChat, secondary = true)
         newChat.toolTipText = if (russian) "Новый чат" else "New chat"
-        top.add(title, BorderLayout.WEST)
-        top.add(newChat, BorderLayout.EAST)
+        val renameChat = JButton(if (russian) "Переим." else "Rename")
+        styleButton(renameChat, secondary = true)
+        val deleteChat = JButton(if (russian) "Удалить" else "Delete")
+        styleButton(deleteChat, secondary = true)
+
+        val titleRow = JPanel(BorderLayout(6, 0))
+        titleRow.isOpaque = false
+        titleRow.add(title, BorderLayout.WEST)
+        titleRow.add(newChat, BorderLayout.EAST)
+
+        val actions = JPanel(BorderLayout(5, 0))
+        actions.isOpaque = false
+        actions.add(chatPicker, BorderLayout.CENTER)
+        val actionButtons = JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0))
+        actionButtons.isOpaque = false
+        actionButtons.add(renameChat)
+        actionButtons.add(deleteChat)
+        actions.add(actionButtons, BorderLayout.EAST)
+
+        val topContent = JPanel()
+        topContent.layout = BoxLayout(topContent, BoxLayout.Y_AXIS)
+        topContent.isOpaque = false
+        topContent.add(titleRow)
+        topContent.add(Box.createVerticalStrut(8))
+        topContent.add(actions)
+        top.add(topContent, BorderLayout.CENTER)
 
         val conversation = JPanel()
         conversation.layout = BoxLayout(conversation, BoxLayout.Y_AXIS)
@@ -231,27 +264,75 @@ private class MercuryChatPanel : JPanel(BorderLayout()) {
         scroll.viewport.background = MercuryTheme.background
         scroll.horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_NEVER
 
-        fun renderHistory() {
+        fun currentChat(): MercuryChatStore.Chat? = chatStore.activeChat()
+        fun renderMessages() {
             conversation.removeAll()
-            if (chatHistory.isEmpty()) {
-                chatHistory.add("Mercury" to if (russian)
-                    "Привет! Я Mercury — ассистент разработчика. Чат готов. Пока работает демонстрационный режим без подключения внешнего ИИ."
-                else
-                    "Hi! I’m Mercury, your coding assistant. The chat is ready. Demo mode is active; no external AI is connected yet.")
+            val chat = currentChat()
+            if (chat != null) {
+                chat.messages.forEach { message -> addMessage(conversation, message.author, message.text) }
             }
-            chatHistory.forEach { (author, message) -> addMessage(conversation, author, message) }
             conversation.revalidate()
             conversation.repaint()
-        }
-        renderHistory()
-        newChat.addActionListener {
-            chatHistory.clear()
-            chatHistory.add("Mercury" to if (russian)
-                "Новый чат создан. Чем займёмся?"
-            else
-                "A new chat is ready. What would you like to work on?")
-            renderHistory()
             SwingUtilities.invokeLater { scroll.verticalScrollBar.value = scroll.verticalScrollBar.maximum }
+        }
+        fun refreshChatPicker() {
+            val chats = chatStore.chats()
+            chatPicker.removeAllItems()
+            chats.forEach { chatPicker.addItem(chat.title) }
+            val selectedIndex = chats.indexOfFirst { it.id == chatStore.activeChatId() }
+            if (selectedIndex >= 0) chatPicker.selectedIndex = selectedIndex
+            renameChat.isEnabled = chats.isNotEmpty()
+            deleteChat.isEnabled = chats.size > 1
+        }
+
+        chatStore.ensureChat(
+            if (russian) "Новый чат" else "New chat",
+            if (russian) "Привет! Я Mercury — ассистент разработчика. Здесь будут храниться отдельные диалоги." else "Hi! I’m Mercury, your coding assistant. Your conversations will be stored separately here."
+        )
+        refreshChatPicker()
+        renderMessages()
+
+        chatPicker.addActionListener {
+            val index = chatPicker.selectedIndex
+            val chats = chatStore.chats()
+            if (index in chats.indices) {
+                chatStore.setActiveChat(chats[index].id)
+                renderMessages()
+            }
+        }
+        newChat.addActionListener {
+            chatStore.createChat(
+                if (russian) "Новый чат" else "New chat",
+                if (russian) "Новый диалог создан. Чем займёмся?" else "A new conversation is ready. What would you like to work on?"
+            )
+            refreshChatPicker()
+            renderMessages()
+        }
+        renameChat.addActionListener {
+            val chat = currentChat() ?: return@addActionListener
+            val newTitle = JOptionPane.showInputDialog(
+                this,
+                if (russian) "Название чата:" else "Chat name:",
+                chat.title
+            )?.trim()
+            if (!newTitle.isNullOrEmpty()) {
+                chatStore.renameChat(chat.id, newTitle)
+                refreshChatPicker()
+            }
+        }
+        deleteChat.addActionListener {
+            val chat = currentChat() ?: return@addActionListener
+            val answer = JOptionPane.showConfirmDialog(
+                this,
+                if (russian) "Удалить чат «${chat.title}»?" else "Delete chat “${chat.title}”?",
+                if (russian) "Удаление чата" else "Delete chat",
+                JOptionPane.YES_NO_OPTION
+            )
+            if (answer == JOptionPane.YES_OPTION) {
+                chatStore.deleteChat(chat.id)
+                refreshChatPicker()
+                renderMessages()
+            }
         }
 
         val bottom = JPanel()
@@ -284,14 +365,20 @@ private class MercuryChatPanel : JPanel(BorderLayout()) {
         fun sendMessage() {
             val value = input.text.trim()
             if (value.isEmpty()) return
-            chatHistory.add((if (russian) "Вы" else "You") to value)
-            chatHistory.add("Mercury" to if (russian)
-                "Я получил ваше сообщение. Сейчас чат работает в демонстрационном режиме: ответы ИИ появятся после подключения провайдера на финальном этапе."
-            else
-                "I received your message. The chat is currently in demo mode; AI-generated replies will be available after provider integration in the final stage.")
-            renderHistory()
+            val chat = currentChat() ?: return
+            chatStore.addMessage(chat.id, if (russian) "Вы" else "You", value)
+            chatStore.addMessage(
+                chat.id,
+                "Mercury",
+                if (russian) "Я получил ваше сообщение. Сейчас чат работает в демонстрационном режиме: ответы ИИ появятся после подключения провайдера на финальном этапе."
+                else "I received your message. The chat is currently in demo mode; AI-generated replies will be available after provider integration in the final stage."
+            )
+            if (chat.title == (if (russian) "Новый чат" else "New chat")) {
+                chatStore.renameChat(chat.id, value.take(28))
+                refreshChatPicker()
+            }
+            renderMessages()
             input.text = ""
-            SwingUtilities.invokeLater { scroll.verticalScrollBar.value = scroll.verticalScrollBar.maximum }
         }
         send.addActionListener { sendMessage() }
         input.addActionListener { sendMessage() }
@@ -302,7 +389,7 @@ private class MercuryChatPanel : JPanel(BorderLayout()) {
         inputRow.add(send, BorderLayout.EAST)
         bottom.add(inputRow)
         bottom.add(Box.createVerticalStrut(7))
-        val hint = JLabel(if (russian) "Enter — отправить · Shift + Enter — новая строка" else "Enter to send · Shift + Enter for a new line")
+        val hint = JLabel(if (russian) "Enter — отправить · История сохраняется в проекте" else "Enter to send · Chats are saved with the project")
         hint.font = Font("Dialog", Font.PLAIN, 9)
         hint.foreground = MercuryTheme.muted
         bottom.add(hint)
