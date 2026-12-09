@@ -44,7 +44,8 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add gradlew gradlew.bat gradle/wrapper/gradle-wrapper.jar gradle/wrapper/gradle-wrapper.properties
+          git add gradlew gradlew.bat gradle/wrapper/gradle-wrapper.properties
+          git add -f gradle/wrapper/gradle-wrapper.jar
           if git diff --cached --quiet; then
             echo "Wrapper files are already up to date."
           else
