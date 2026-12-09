@@ -25,3 +25,17 @@ replay_pid*
 
 # Kotlin Gradle plugin data, see https://kotlinlang.org/docs/whatsnew20.html#new-directory-for-kotlin-data-in-gradle-projects
 .kotlin/
+
+# IDE and build output
+.idea/
+.gradle/
+build/
+out/
+
+# Local secrets and machine-specific settings
+.env
+.env.*
+!.env.example
+*.local.properties
+local.properties
+secrets/
