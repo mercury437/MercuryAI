@@ -19,7 +19,9 @@ repositories {
 
 dependencies {
     intellijPlatform {
-        pycharmProfessional("2023.3.4")
+        // Mercury AI currently uses only IntelliJ Platform APIs, not PyCharm-specific APIs.
+        // Build against the matching IntelliJ IDEA Community platform and run it in PyCharm.
+        intellijIdeaCommunity("2023.3.4")
         pluginVerifier()
         zipSigner()
     }
