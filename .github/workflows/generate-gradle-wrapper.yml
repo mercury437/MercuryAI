@@ -1,0 +1,45 @@
+name: Generate Gradle Wrapper
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  generate-wrapper:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+
+      - name: Generate wrapper files
+        shell: bash
+        run: |
+          mkdir -p /tmp/gradle-wrapper-bootstrap
+          cd /tmp/gradle-wrapper-bootstrap
+          gradle wrapper --gradle-version 8.14.3 --distribution-type bin
+          cd "$GITHUB_WORKSPACE"
+          mkdir -p gradle/wrapper
+          cp /tmp/gradle-wrapper-bootstrap/gradlew .
+          cp /tmp/gradle-wrapper-bootstrap/gradlew.bat .
+          cp /tmp/gradle-wrapper-bootstrap/gradle/wrapper/gradle-wrapper.jar gradle/wrapper/
+          cp /tmp/gradle-wrapper-bootstrap/gradle/wrapper/gradle-wrapper.properties gradle/wrapper/
+
+      - name: Commit wrapper files
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add gradlew gradlew.bat gradle/wrapper/gradle-wrapper.jar gradle/wrapper/gradle-wrapper.properties
+          if git diff --cached --quiet; then
+            echo "Wrapper files are already up to date."
+          else
+            git commit -m "Add Gradle Wrapper"
+            git push
+          fi
