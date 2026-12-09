@@ -50,6 +50,7 @@ class MercuryToolWindowFactory : ToolWindowFactory {
 private class MercuryChatPanel : JPanel(BorderLayout()) {
     private var russian = true
     private var activePage = MercuryPage.CHAT
+    private val chatHistory = mutableListOf<Pair<String, String>>()
     private val pageHost = JPanel(BorderLayout())
     private val navButtons = mutableMapOf<MercuryPage, JButton>()
 
@@ -230,18 +231,27 @@ private class MercuryChatPanel : JPanel(BorderLayout()) {
         scroll.viewport.background = MercuryTheme.background
         scroll.horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_NEVER
 
-        fun welcome() {
+        fun renderHistory() {
             conversation.removeAll()
-            addMessage(conversation, "Mercury", if (russian)
-                "Привет! Я Mercury — ассистент разработчика. Я помогу разобраться в коде, найти проблемы и подготовить изменения для вашей проверки."
-            else
-                "Hi! I’m Mercury, your project-side coding assistant. I can explain code, investigate issues, and prepare changes for your review.")
-        }
-        welcome()
-        newChat.addActionListener {
-            welcome()
+            if (chatHistory.isEmpty()) {
+                chatHistory.add("Mercury" to if (russian)
+                    "Привет! Я Mercury — ассистент разработчика. Чат готов. Пока работает демонстрационный режим без подключения внешнего ИИ."
+                else
+                    "Hi! I’m Mercury, your coding assistant. The chat is ready. Demo mode is active; no external AI is connected yet.")
+            }
+            chatHistory.forEach { (author, message) -> addMessage(conversation, author, message) }
             conversation.revalidate()
             conversation.repaint()
+        }
+        renderHistory()
+        newChat.addActionListener {
+            chatHistory.clear()
+            chatHistory.add("Mercury" to if (russian)
+                "Новый чат создан. Чем займёмся?"
+            else
+                "A new chat is ready. What would you like to work on?")
+            renderHistory()
+            SwingUtilities.invokeLater { scroll.verticalScrollBar.value = scroll.verticalScrollBar.maximum }
         }
 
         val bottom = JPanel()
@@ -274,13 +284,13 @@ private class MercuryChatPanel : JPanel(BorderLayout()) {
         fun sendMessage() {
             val value = input.text.trim()
             if (value.isEmpty()) return
-            addMessage(conversation, if (russian) "Вы" else "You", value)
-            addMessage(conversation, "Mercury", if (russian)
-                "Сообщение принято. Подключение настоящего ИИ-провайдера добавим на финальном этапе."
+            chatHistory.add((if (russian) "Вы" else "You") to value)
+            chatHistory.add("Mercury" to if (russian)
+                "Я получил ваше сообщение. Сейчас чат работает в демонстрационном режиме: ответы ИИ появятся после подключения провайдера на финальном этапе."
             else
-                "Message received. The real AI provider will be connected in the final integration step.")
+                "I received your message. The chat is currently in demo mode; AI-generated replies will be available after provider integration in the final stage.")
+            renderHistory()
             input.text = ""
-            conversation.revalidate()
             SwingUtilities.invokeLater { scroll.verticalScrollBar.value = scroll.verticalScrollBar.maximum }
         }
         send.addActionListener { sendMessage() }
