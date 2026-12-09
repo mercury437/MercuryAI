@@ -13,6 +13,7 @@ import java.awt.event.ComponentEvent
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.Font
+import java.awt.Rectangle
 import java.awt.GridLayout
 import java.awt.Toolkit
 import javax.swing.BorderFactory
@@ -23,6 +24,7 @@ import javax.swing.JLabel
 import javax.swing.JEditorPane
 import javax.swing.JPanel
 import javax.swing.JScrollPane
+import javax.swing.Scrollable
 import javax.swing.JTextArea
 import javax.swing.JTextField
 import javax.swing.SwingConstants
@@ -259,10 +261,24 @@ private class MercuryChatPanel(private val project: Project) : JPanel(BorderLayo
         topContent.add(actions)
         top.add(topContent, BorderLayout.CENTER)
 
-        val conversation = JPanel()
-        conversation.layout = BoxLayout(conversation, BoxLayout.Y_AXIS)
-        conversation.background = MercuryTheme.background
-        conversation.border = BorderFactory.createEmptyBorder(3, 0, 8, 0)
+        val conversation = object : JPanel(), Scrollable {
+            init {
+                layout = BoxLayout(this, BoxLayout.Y_AXIS)
+                background = MercuryTheme.background
+                border = BorderFactory.createEmptyBorder(3, 0, 8, 0)
+            }
+
+            // Keep the message column exactly as wide as the visible viewport.
+            // Without this, JScrollPane may retain the panel's preferred width
+            // and clip the right side of message cards.
+            override fun getPreferredScrollableViewportSize(): Dimension = preferredSize
+            override fun getScrollableUnitIncrement(visibleRect: Rectangle, orientation: Int, direction: Int): Int = 16
+            override fun getScrollableBlockIncrement(visibleRect: Rectangle, orientation: Int, direction: Int): Int =
+                if (orientation == SwingConstants.VERTICAL) (visibleRect.height - 16).coerceAtLeast(16)
+                else (visibleRect.width - 16).coerceAtLeast(16)
+            override fun getScrollableTracksViewportWidth(): Boolean = true
+            override fun getScrollableTracksViewportHeight(): Boolean = false
+        }
         val scroll = JScrollPane(conversation)
         scroll.border = BorderFactory.createEmptyBorder()
         scroll.viewport.background = MercuryTheme.background
@@ -279,9 +295,12 @@ private class MercuryChatPanel(private val project: Project) : JPanel(BorderLayo
             conversation.repaint()
             SwingUtilities.invokeLater { scroll.verticalScrollBar.value = scroll.verticalScrollBar.maximum }
         }
-        scroll.addComponentListener(object : ComponentAdapter() {
+        scroll.viewport.addComponentListener(object : ComponentAdapter() {
             override fun componentResized(event: ComponentEvent?) {
-                SwingUtilities.invokeLater { renderMessages() }
+                SwingUtilities.invokeLater {
+                    renderMessages()
+                    conversation.revalidate()
+                }
             }
         })
 
