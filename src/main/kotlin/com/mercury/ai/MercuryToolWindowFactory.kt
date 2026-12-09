@@ -473,8 +473,12 @@ private class MercuryChatPanel(private val project: Project) : JPanel(BorderLayo
         body.font = Font("Dialog", Font.PLAIN, 11)
         body.foreground = MercuryTheme.text
         body.text = markdownToHtml(message)
-        val estimatedLines = maxOf(message.lines().size, (message.length / 43) + 1)
-        body.preferredSize = Dimension(286, maxOf(28, estimatedLines * 17 + 8))
+        // Ask Swing's HTML renderer to lay out the message at the card's
+        // actual content width, then use the measured height. A character-count
+        // estimate clips long lines and mismeasures wrapped Markdown/code.
+        body.setSize(Dimension(286, 1_000_000))
+        val measuredHeight = body.preferredSize.height
+        body.preferredSize = Dimension(286, maxOf(28, measuredHeight))
 
         card.add(header, BorderLayout.NORTH)
         card.add(body, BorderLayout.CENTER)
