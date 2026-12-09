@@ -415,7 +415,7 @@ private class MercuryChatPanel(private val project: Project) : JPanel(BorderLayo
             BorderFactory.createLineBorder(if (isMercury) MercuryTheme.border else Color(0x4A, 0x40, 0x68)),
             BorderFactory.createEmptyBorder(10, 11, 10, 11)
         )
-        card.preferredSize = Dimension(310, 100)
+        card.minimumSize = Dimension(310, 60)
         card.maximumSize = Dimension(310, Int.MAX_VALUE)
 
         val header = JPanel(BorderLayout(8, 0))
@@ -448,6 +448,7 @@ private class MercuryChatPanel(private val project: Project) : JPanel(BorderLayo
         body.text = markdownToHtml(message)
         val estimatedLines = maxOf(message.lines().size, (message.length / 43) + 1)
         body.preferredSize = Dimension(286, maxOf(28, estimatedLines * 17 + 8))
+        card.preferredSize = Dimension(310, maxOf(76, estimatedLines * 17 + 48))
 
         card.add(header, BorderLayout.NORTH)
         card.add(body, BorderLayout.CENTER)
