@@ -7,10 +7,10 @@ group = "com.mercury"
 version = "0.1.0"
 
 kotlin {
-    // Use the JDK already installed on the school computer.
-    jvmToolchain(20)
+    // Compile with Java 17 so the plugin runs in PyCharm 2023.3 and newer.
+    jvmToolchain(17)
     compilerOptions {
-        // Keep the generated plugin compatible with the Java 17 runtime in PyCharm 2023.3.
+        // Keep generated classes compatible with the Java 17 runtime.
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
 }
