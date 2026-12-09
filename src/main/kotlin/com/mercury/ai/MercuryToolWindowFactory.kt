@@ -431,16 +431,10 @@ private class MercuryChatPanel(private val project: Project) : JPanel(BorderLayo
 
     private fun addMessage(target: JPanel, author: String, message: String) {
         val isMercury = author == "Mercury"
-
-        // Derive card width from the actual chat viewport instead of assuming
-        // the tool window is always wide enough for a fixed 310 px card.
-        val availableWidth = (target.width.takeIf { it > 0 } ?: 330).coerceAtLeast(200)
-        val cardWidth = (availableWidth - 12).coerceAtMost(520)
-        val bodyWidth = (cardWidth - 26).coerceAtLeast(150)
-
-        val row = JPanel(BorderLayout())
+        val row = JPanel(FlowLayout(if (isMercury) FlowLayout.LEFT else FlowLayout.RIGHT, 0, 0))
         row.background = MercuryTheme.background
         row.alignmentX = LEFT_ALIGNMENT
+        row.maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
 
         val card = JPanel(BorderLayout(0, 8))
         card.background = if (isMercury) MercuryTheme.surface else MercuryTheme.surfaceRaised
@@ -448,8 +442,8 @@ private class MercuryChatPanel(private val project: Project) : JPanel(BorderLayo
             BorderFactory.createLineBorder(if (isMercury) MercuryTheme.border else Color(0x4A, 0x40, 0x68)),
             BorderFactory.createEmptyBorder(10, 11, 10, 11)
         )
-        card.minimumSize = Dimension(0, 60)
-        card.maximumSize = Dimension(cardWidth, Int.MAX_VALUE)
+        card.preferredSize = Dimension(310, 100)
+        card.maximumSize = Dimension(310, Int.MAX_VALUE)
 
         val header = JPanel(BorderLayout(8, 0))
         header.isOpaque = false
@@ -479,17 +473,12 @@ private class MercuryChatPanel(private val project: Project) : JPanel(BorderLayo
         body.font = Font("Dialog", Font.PLAIN, 11)
         body.foreground = MercuryTheme.text
         body.text = markdownToHtml(message)
-        body.setSize(Dimension(bodyWidth, Int.MAX_VALUE))
-        val bodyHeight = body.preferredSize.height.coerceAtLeast(28)
-        body.preferredSize = Dimension(bodyWidth, bodyHeight)
+        val estimatedLines = maxOf(message.lines().size, (message.length / 43) + 1)
+        body.preferredSize = Dimension(286, maxOf(28, estimatedLines * 17 + 8))
 
         card.add(header, BorderLayout.NORTH)
         card.add(body, BorderLayout.CENTER)
-        card.preferredSize = Dimension(cardWidth, bodyHeight + 49)
-
-        row.add(card, if (isMercury) BorderLayout.WEST else BorderLayout.EAST)
-        row.preferredSize = Dimension(availableWidth, card.preferredSize.height)
-        row.maximumSize = Dimension(Int.MAX_VALUE, card.preferredSize.height)
+        row.add(card)
         target.add(row)
         target.add(Box.createVerticalStrut(9))
     }
