@@ -1,0 +1,20 @@
+<!-- Plugin descriptor for Mercury AI -->
+<idea-plugin>
+    <id>com.mercury.ai</id>
+    <name>Mercury AI</name>
+    <vendor>MercuryAI</vendor>
+
+    <description><![CDATA[
+        AI coding assistant for JetBrains PyCharm.
+        Provides a chat tool window for working with your project.
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <toolWindow
+                id="Mercury AI"
+                anchor="right"
+                factoryClass="com.mercury.ai.MercuryToolWindowFactory"/>
+    </extensions>
+</idea-plugin>

@@ -7,7 +7,9 @@ AI coding assistant plugin for JetBrains PyCharm.
 The initial plugin skeleton is in place:
 - Kotlin-based IntelliJ Platform plugin
 - Right-side Mercury AI tool window
-- Starter chat interface (offline placeholder; no AI provider connected yet)
+- Chat interface with streaming replies from an AI provider (Anthropic or any OpenAI-compatible API)
+- Provider, model and API key are configured on the Settings page; the key is kept in the IDE's secure storage
+- The open editor file and selected fragment are sent with each request (secrets files such as .env are never attached)
 
 ## Development environment
 
@@ -22,7 +24,7 @@ The plugin targets the IntelliJ Platform 2023.3 baseline. Compatibility with new
 
 1. Build and run the plugin in a development IDE.
 2. Refine the dark UI and add Chat / Analyze / Fix / Generate / Context / Settings.
-3. Add provider integrations through secure local API-key storage.
+3. Apply proposed code changes with a diff preview (Apply / Dismiss).
 
 ## Security
 
