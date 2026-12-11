@@ -95,6 +95,13 @@ class MercuryChatStore : PersistentStateComponent<MercuryChatStore.State> {
         }
     }
 
+    fun lastMessage(chatId: String): Message? =
+        state.chats.firstOrNull { it.id == chatId }?.messages?.lastOrNull()
+
+    fun setLastMessageText(chatId: String, text: String) {
+        lastMessage(chatId)?.text = text
+    }
+
     fun addMessage(chatId: String, author: String, text: String) {
         val chat = state.chats.firstOrNull { it.id == chatId } ?: return
         chat.messages.add(Message().apply {

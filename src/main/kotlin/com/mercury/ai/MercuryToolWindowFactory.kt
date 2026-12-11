@@ -1,47 +1,55 @@
 package com.mercury.ai
 
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.editor.Editor
+import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.Project
-import javax.swing.JComboBox
-import javax.swing.JOptionPane
+import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
+import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.content.ContentFactory
+import com.intellij.util.ui.JBUI
 import java.awt.BorderLayout
 import java.awt.Color
-import java.awt.event.ComponentAdapter
-import java.awt.event.ComponentEvent
+import java.awt.Component
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.Font
 import java.awt.Rectangle
-import java.awt.GridLayout
 import java.awt.Toolkit
+import java.awt.datatransfer.StringSelection
+import java.awt.event.ActionEvent
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
+import java.awt.event.FocusAdapter
+import java.awt.event.FocusEvent
+import java.awt.event.InputEvent
+import java.awt.event.KeyEvent
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.swing.AbstractAction
 import javax.swing.BorderFactory
 import javax.swing.Box
 import javax.swing.BoxLayout
-import javax.swing.JButton
-import javax.swing.JLabel
+import javax.swing.JCheckBoxMenuItem
 import javax.swing.JEditorPane
+import javax.swing.JLabel
+import javax.swing.JMenuItem
+import javax.swing.JOptionPane
 import javax.swing.JPanel
+import javax.swing.JPasswordField
+import javax.swing.JPopupMenu
 import javax.swing.JScrollPane
-import javax.swing.Scrollable
-import javax.swing.JTextArea
 import javax.swing.JTextField
+import javax.swing.KeyStroke
+import javax.swing.Scrollable
 import javax.swing.SwingConstants
 import javax.swing.SwingUtilities
-
-private object MercuryTheme {
-    val background = Color(0x15, 0x17, 0x1E)
-    val sidebar = Color(0x12, 0x14, 0x1A)
-    val surface = Color(0x1B, 0x1E, 0x26)
-    val surfaceRaised = Color(0x21, 0x1E, 0x29)
-    val border = Color(0x30, 0x33, 0x3E)
-    val text = Color(0xE5, 0xE7, 0xEB)
-    val muted = Color(0x8B, 0x91, 0xA1)
-    val accent = Color(0x76, 0x66, 0xD6)
-    val accentSoft = Color(0x2D, 0x28, 0x40)
-    val accentText = Color(0xC5, 0xBC, 0xFF)
-}
+import javax.swing.event.DocumentEvent
+import javax.swing.event.DocumentListener
+import javax.swing.text.DefaultEditorKit
 
 private enum class MercuryPage {
     CHAT, ANALYZE, FIX, GENERATE, CONTEXT, SETTINGS
@@ -59,218 +67,365 @@ private class MercuryChatPanel(private val project: Project) : JPanel(BorderLayo
     private val chatStore = project.getService(MercuryChatStore::class.java)
     private var russian = true
     private var activePage = MercuryPage.CHAT
+    private val headerHost = JPanel(BorderLayout())
     private val pageHost = JPanel(BorderLayout())
-    private val navButtons = mutableMapOf<MercuryPage, JButton>()
+    private val navButtons = mutableMapOf<MercuryPage, MercuryButton>()
+
+    // Streaming state
+    private var streaming = false
+    private var activeHandle: StreamHandle? = null
+    private var streamingChatId = ""
+    private var chatRefresh: () -> Unit = {}
+    private var onStreamingChanged: (Boolean) -> Unit = {}
+
+    private fun tr(ru: String, en: String): String = if (russian) ru else en
 
     init {
-        background = MercuryTheme.background
-        preferredSize = Dimension(390, 650)
-        add(createNavigation(), BorderLayout.WEST)
+        background = MercuryTheme.surface
+        preferredSize = Dimension(JBUI.scale(390), JBUI.scale(650))
+        add(createRail(), BorderLayout.WEST)
 
         val content = JPanel(BorderLayout())
-        content.background = MercuryTheme.background
-        content.add(createHeader(), BorderLayout.NORTH)
-        pageHost.background = MercuryTheme.background
+        content.background = MercuryTheme.surface
+        headerHost.isOpaque = false
+        pageHost.isOpaque = false
+        content.add(headerHost, BorderLayout.NORTH)
         content.add(pageHost, BorderLayout.CENTER)
         add(content, BorderLayout.CENTER)
 
         showPage(MercuryPage.CHAT)
     }
 
-    private fun createNavigation(): JPanel {
-        val nav = JPanel()
-        nav.layout = BoxLayout(nav, BoxLayout.Y_AXIS)
-        nav.background = MercuryTheme.sidebar
-        nav.border = BorderFactory.createCompoundBorder(
-            BorderFactory.createMatteBorder(0, 0, 0, 1, MercuryTheme.border),
-            BorderFactory.createEmptyBorder(14, 8, 12, 8)
-        )
-        nav.preferredSize = Dimension(58, 0)
+    // ---------------------------------------------------------------------------------
+    // Navigation rail and header
+    // ---------------------------------------------------------------------------------
 
-        val brand = JLabel("M", SwingConstants.CENTER)
-        brand.font = Font("Dialog", Font.BOLD, 18)
-        brand.foreground = MercuryTheme.accentText
-        brand.background = MercuryTheme.accentSoft
-        brand.isOpaque = true
-        brand.border = BorderFactory.createLineBorder(Color(0x47, 0x40, 0x62))
-        brand.preferredSize = Dimension(34, 34)
-        brand.maximumSize = Dimension(34, 34)
-        nav.add(brand)
-        nav.add(Box.createVerticalStrut(24))
+    private fun createRail(): JPanel {
+        val rail = JPanel()
+        rail.layout = BoxLayout(rail, BoxLayout.Y_AXIS)
+        rail.background = MercuryTheme.rail
+        rail.border = BorderFactory.createCompoundBorder(
+            JBUI.Borders.customLine(MercuryTheme.border, 0, 0, 0, 1),
+            JBUI.Borders.empty(14, 9, 12, 9)
+        )
+        rail.preferredSize = Dimension(JBUI.scale(58), 0)
+
+        val brand = brandTile(36, 10)
+        brand.alignmentX = Component.CENTER_ALIGNMENT
+        rail.add(brand)
+        rail.add(Box.createVerticalStrut(JBUI.scale(22)))
 
         listOf(
-            MercuryPage.CHAT to "◌",
-            MercuryPage.ANALYZE to "⌕",
-            MercuryPage.FIX to "⌁",
-            MercuryPage.GENERATE to "</>",
-            MercuryPage.CONTEXT to "▤"
-        ).forEach { (page, icon) ->
-            val button = navButton(icon, page)
+            MercuryPage.CHAT to Glyph.CHAT,
+            MercuryPage.ANALYZE to Glyph.SCAN,
+            MercuryPage.FIX to Glyph.WRENCH,
+            MercuryPage.GENERATE to Glyph.CODE,
+            MercuryPage.CONTEXT to Glyph.DOC
+        ).forEach { (page, glyph) ->
+            val button = navButton(glyph, page)
             navButtons[page] = button
-            nav.add(button)
-            nav.add(Box.createVerticalStrut(7))
+            rail.add(button)
+            rail.add(Box.createVerticalStrut(JBUI.scale(6)))
         }
 
-        nav.add(Box.createVerticalGlue())
-        val settings = navButton("⚙", MercuryPage.SETTINGS)
+        rail.add(Box.createVerticalGlue())
+        val settings = navButton(Glyph.GEAR, MercuryPage.SETTINGS)
         navButtons[MercuryPage.SETTINGS] = settings
-        nav.add(settings)
-        nav.add(Box.createVerticalStrut(10))
-
-        val language = JButton("RU")
-        language.font = Font("Dialog", Font.BOLD, 10)
-        language.foreground = MercuryTheme.accentText
-        language.background = MercuryTheme.accentSoft
-        language.isFocusPainted = false
-        language.border = BorderFactory.createEmptyBorder(7, 8, 7, 8)
-        language.toolTipText = "Переключить язык / Switch language"
-        language.addActionListener {
-            russian = !russian
-            language.text = if (russian) "RU" else "EN"
-            showPage(activePage)
-        }
-        nav.add(language)
-        return nav
+        rail.add(settings)
+        rail.add(Box.createVerticalStrut(JBUI.scale(10)))
+        rail.add(createAvatar())
+        return rail
     }
 
-    private fun navButton(label: String, page: MercuryPage): JButton {
-        val button = JButton(label)
-        button.font = Font("Dialog", Font.PLAIN, 15)
-        button.foreground = MercuryTheme.muted
-        button.background = MercuryTheme.sidebar
-        button.isFocusPainted = false
-        button.isBorderPainted = false
-        button.preferredSize = Dimension(38, 36)
-        button.maximumSize = Dimension(38, 36)
-        button.toolTipText = pageTitle(page)
-        button.addActionListener { showPage(page) }
+    private fun navButton(glyph: Glyph, page: MercuryPage): MercuryButton {
+        val button = MercuryButton(null, glyph, MercuryButton.Kind.NAV, 18)
+        button.forcedSize = Dimension(JBUI.scale(40), JBUI.scale(40))
+        button.alignmentX = Component.CENTER_ALIGNMENT
+        button.action = { showPage(page) }
         return button
+    }
+
+    private fun createAvatar(): JPanel {
+        val initial = System.getProperty("user.name").orEmpty().take(1).uppercase().ifEmpty { "D" }
+        val avatar = RoundedPanel(MercuryTheme.raised, MercuryTheme.border, 999, BorderLayout())
+        val d = Dimension(JBUI.scale(34), JBUI.scale(34))
+        avatar.preferredSize = d
+        avatar.minimumSize = d
+        avatar.maximumSize = d
+        avatar.alignmentX = Component.CENTER_ALIGNMENT
+        val label = JLabel(initial, SwingConstants.CENTER)
+        label.font = MercuryTheme.font(12f, Font.BOLD)
+        label.foreground = MercuryTheme.text
+        avatar.add(label, BorderLayout.CENTER)
+        return avatar
     }
 
     private fun createHeader(): JPanel {
         val header = JPanel(BorderLayout())
-        header.background = MercuryTheme.background
+        header.isOpaque = false
         header.border = BorderFactory.createCompoundBorder(
-            BorderFactory.createMatteBorder(0, 0, 1, 0, MercuryTheme.border),
-            BorderFactory.createEmptyBorder(12, 15, 11, 12)
+            JBUI.Borders.customLine(MercuryTheme.border, 0, 0, 1, 0),
+            JBUI.Borders.empty(14, 16, 13, 16)
         )
         val title = JLabel("Mercury AI")
-        title.font = Font("Dialog", Font.BOLD, 14)
+        title.font = MercuryTheme.font(15f, Font.BOLD)
         title.foreground = MercuryTheme.text
-        val subtitle = JLabel(if (russian) "Ассистент разработчика" else "Developer assistant")
-        subtitle.font = Font("Dialog", Font.PLAIN, 10)
+        val subtitle = JLabel(tr("Ассистент разработчика", "Developer assistant"))
+        subtitle.font = MercuryTheme.font(11f)
         subtitle.foreground = MercuryTheme.muted
-        val labels = JPanel()
-        labels.layout = BoxLayout(labels, BoxLayout.Y_AXIS)
-        labels.isOpaque = false
-        labels.add(title)
-        labels.add(Box.createVerticalStrut(3))
-        labels.add(subtitle)
-        header.add(labels, BorderLayout.WEST)
-        val status = JLabel(if (russian) "● ПРЕДПРОСМОТР" else "● PREVIEW")
-        status.font = Font("Dialog", Font.BOLD, 9)
-        status.foreground = MercuryTheme.accentText
-        header.add(status, BorderLayout.EAST)
+        header.add(vstack(3, title, subtitle), BorderLayout.CENTER)
+        header.add(
+            centered(
+                pill(
+                    tr("Предпросмотр", "Preview"),
+                    MercuryTheme.mercury,
+                    null,
+                    MercuryTheme.border,
+                    MercuryTheme.text
+                )
+            ),
+            BorderLayout.EAST
+        )
         return header
     }
 
     private fun showPage(page: MercuryPage) {
         activePage = page
         navButtons.forEach { (key, button) ->
-            button.background = if (key == page) MercuryTheme.accentSoft else MercuryTheme.sidebar
-            button.foreground = if (key == page) MercuryTheme.accentText else MercuryTheme.muted
-            button.isOpaque = key == page
+            button.selected = key == page
+            button.toolTipText = pageTitle(key)
         }
+        headerHost.removeAll()
+        headerHost.add(createHeader(), BorderLayout.CENTER)
         pageHost.removeAll()
-        pageHost.add(when (page) {
-            MercuryPage.CHAT -> createChatPage()
-            MercuryPage.ANALYZE -> createInfoPage(
-                pageTitle(page),
-                if (russian) "Изучение структуры, зависимостей и качества кода." else "Understand structure, dependencies and code quality.",
-                if (russian) "Обзор проекта" else "Project overview",
-                if (russian) "Здесь появится анализ модулей, архитектуры и потенциальных проблем проекта." else "Project modules, architecture and potential issues will be reviewed here."
-            )
-            MercuryPage.FIX -> createInfoPage(
-                pageTitle(page),
-                if (russian) "Проверяйте предлагаемые исправления перед применением." else "Review suggested fixes before applying changes.",
-                if (russian) "Безопасное исправление" else "Safe fixes",
-                if (russian) "Mercury покажет проблему и предложит diff. Изменения будут применяться только после вашего подтверждения." else "Mercury will explain the issue and prepare a diff. Changes will only be applied after your approval."
-            )
-            MercuryPage.GENERATE -> createInfoPage(
-                pageTitle(page),
-                if (russian) "Опишите задачу, а затем проверьте результат." else "Describe a task, then review the result.",
-                if (russian) "Генерация кода" else "Code generation",
-                if (russian) "Создание классов, функций, тестов и документации появится на следующем этапе." else "Class, function, test and documentation generation will be added in the next stage."
-            )
-            MercuryPage.CONTEXT -> createInfoPage(
-                pageTitle(page),
-                if (russian) "Файлы и информация, доступные Mercury." else "Files and information available to Mercury.",
-                if (russian) "Контекст проекта" else "Project context",
-                if (russian) "На следующем этапе Mercury научится безопасно читать структуру проекта и выбранные файлы." else "In the next stage, Mercury will safely read the project structure and selected files."
-            )
-            MercuryPage.SETTINGS -> createSettingsPage()
-        }, BorderLayout.CENTER)
+        pageHost.add(
+            when (page) {
+                MercuryPage.CHAT -> createChatPage()
+                MercuryPage.ANALYZE -> createInfoPage(
+                    pageTitle(page),
+                    tr("Изучение структуры, зависимостей и качества кода.", "Understand structure, dependencies and code quality."),
+                    tr("Обзор проекта", "Project overview"),
+                    tr("Здесь появится анализ модулей, архитектуры и потенциальных проблем проекта.", "Project modules, architecture and potential issues will be reviewed here.")
+                )
+                MercuryPage.FIX -> createInfoPage(
+                    pageTitle(page),
+                    tr("Проверяйте предлагаемые исправления перед применением.", "Review suggested fixes before applying changes."),
+                    tr("Безопасное исправление", "Safe fixes"),
+                    tr("Mercury покажет проблему и предложит diff. Изменения будут применяться только после вашего подтверждения.", "Mercury will explain the issue and prepare a diff. Changes will only be applied after your approval.")
+                )
+                MercuryPage.GENERATE -> createInfoPage(
+                    pageTitle(page),
+                    tr("Опишите задачу, а затем проверьте результат.", "Describe a task, then review the result."),
+                    tr("Генерация кода", "Code generation"),
+                    tr("Создание классов, функций, тестов и документации появится на следующем этапе.", "Class, function, test and documentation generation will be added in the next stage.")
+                )
+                MercuryPage.CONTEXT -> createInfoPage(
+                    pageTitle(page),
+                    tr("Файлы и информация, доступные Mercury.", "Files and information available to Mercury."),
+                    tr("Контекст проекта", "Project context"),
+                    tr("На следующем этапе Mercury научится безопасно читать структуру проекта и выбранные файлы.", "In the next stage, Mercury will safely read the project structure and selected files.")
+                )
+                MercuryPage.SETTINGS -> createSettingsPage()
+            },
+            BorderLayout.CENTER
+        )
+        headerHost.revalidate()
+        headerHost.repaint()
         pageHost.revalidate()
         pageHost.repaint()
     }
 
+    // ---------------------------------------------------------------------------------
+    // Chat page
+    // ---------------------------------------------------------------------------------
+
+    // ---------------------------------------------------------------------------------
+    // Requests to the AI provider
+    // ---------------------------------------------------------------------------------
+
+    /** The open editor's file, unless it looks like a secrets file (those are never attached). */
+    private fun attachableFile(): Pair<Editor, VirtualFile>? {
+        val editor = FileEditorManager.getInstance(project).selectedTextEditor ?: return null
+        val file = FileDocumentManager.getInstance().getFile(editor.document) ?: return null
+        val name = file.name.lowercase()
+        val secret = name.startsWith(".env") ||
+            name.startsWith("id_rsa") || name.startsWith("id_ed25519") ||
+            listOf(".pem", ".key", ".p12", ".pfx", ".keystore", ".kdbx").any { name.endsWith(it) }
+        return if (secret) null else editor to file
+    }
+
+    private fun buildSystemPrompt(): String {
+        val limit = 15_000
+        val sb = StringBuilder()
+        sb.append("You are Mercury, an AI coding assistant embedded in a JetBrains IDE (PyCharm). ")
+        sb.append("Be concise and precise. Format answers in Markdown and put code in fenced blocks with a language tag. ")
+        sb.append("Reply in the language the user writes in. Project name: ${project.name}.")
+        val attached = attachableFile()
+        if (attached != null) {
+            val (editor, file) = attached
+            val text = editor.document.text
+            val clipped = if (text.length > limit) text.take(limit) + "\n… (truncated)" else text
+            sb.append("\n\nThe user currently has this file open: ${file.name}\n```\n$clipped\n```")
+            val selection = editor.selectionModel.selectedText
+            if (!selection.isNullOrBlank()) {
+                sb.append("\n\nSelected fragment:\n```\n${selection.take(limit)}\n```")
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun buildTurns(chatId: String): List<ChatTurn> {
+        val chat = chatStore.chats().firstOrNull { it.id == chatId } ?: return emptyList()
+        return chat.messages
+            .filter { it.text.isNotBlank() }
+            .map { ChatTurn(if (it.author == "Mercury") "assistant" else "user", it.text) }
+            .takeLast(30)
+            .dropWhile { it.role == "assistant" }
+    }
+
+    private fun setStreaming(value: Boolean) {
+        streaming = value
+        onStreamingChanged(value)
+    }
+
+    private fun stopStreaming() {
+        val handle = activeHandle ?: return
+        handle.cancel()
+        activeHandle = null
+        val last = chatStore.lastMessage(streamingChatId)
+        if (last != null && last.text.isBlank()) last.text = tr("(остановлено)", "(stopped)")
+        setStreaming(false)
+        chatRefresh()
+    }
+
+    private fun startStreaming(chatId: String) {
+        val turns = buildTurns(chatId)
+        val system = buildSystemPrompt()
+        val settings = MercurySettings.getInstance()
+        val provider = settings.provider
+        val baseUrl = settings.baseUrl
+        val model = settings.model
+
+        val handle = StreamHandle()
+        activeHandle = handle
+        streamingChatId = chatId
+        setStreaming(true)
+
+        val app = ApplicationManager.getApplication()
+        val buffer = StringBuilder()
+        val scheduled = AtomicBoolean(false)
+
+        fun snapshot(): String = synchronized(buffer) { buffer.toString() }
+
+        fun finish(error: String?) {
+            app.invokeLater({
+                if (activeHandle !== handle) return@invokeLater
+                activeHandle = null
+                var text = snapshot()
+                if (error != null) {
+                    text = (if (text.isBlank()) "" else text + "\n\n") + "⚠ " + error
+                } else if (text.isBlank()) {
+                    text = tr("(пустой ответ)", "(empty response)")
+                }
+                chatStore.setLastMessageText(chatId, text)
+                setStreaming(false)
+                chatRefresh()
+            }, ModalityState.any())
+        }
+
+        val listener = object : StreamListener {
+            override fun onDelta(text: String) {
+                synchronized(buffer) { buffer.append(text) }
+                // Deltas that arrive while a UI update is pending are coalesced into it.
+                if (scheduled.compareAndSet(false, true)) {
+                    app.invokeLater({
+                        scheduled.set(false)
+                        if (activeHandle !== handle) return@invokeLater
+                        chatStore.setLastMessageText(chatId, snapshot())
+                        chatRefresh()
+                    }, ModalityState.any())
+                }
+            }
+
+            override fun onDone() = finish(null)
+            override fun onError(message: String) = finish(message)
+        }
+
+        inBackground {
+            val key = try {
+                MercurySecrets.get().orEmpty()
+            } catch (e: Exception) {
+                ""
+            }
+            val config = ProviderConfig(provider, baseUrl, model, key)
+            val problem = validateConfig(config, russian)
+            if (problem != null) {
+                finish(problem + tr(" Откройте настройки (⚙).", " Open Settings (⚙)."))
+            } else {
+                MercuryAiClient.stream(config, system, turns, listener, handle)
+            }
+        }
+    }
+
     private fun createChatPage(): JPanel {
-        val root = JPanel(BorderLayout(0, 10))
-        root.background = MercuryTheme.background
-        root.border = BorderFactory.createEmptyBorder(12, 10, 10, 10)
+        val root = JPanel(BorderLayout(0, JBUI.scale(12)))
+        root.background = MercuryTheme.surface
+        root.border = JBUI.Borders.empty(16, 16, 12, 16)
 
-        val top = JPanel(BorderLayout(6, 6))
-        top.isOpaque = false
-        val title = JLabel(if (russian) "Чаты" else "Chats")
-        title.font = Font("Dialog", Font.BOLD, 16)
+        // Title row: "Chat" + chat menu on the left, "+" on the right
+        val title = JLabel(tr("Чат", "Chat"))
+        title.font = MercuryTheme.font(19f, Font.BOLD)
         title.foreground = MercuryTheme.text
+        val chatsButton = MercuryButton(null, Glyph.CHEVRON, MercuryButton.Kind.GHOST, 14)
+        chatsButton.forcedSize = Dimension(JBUI.scale(26), JBUI.scale(26))
+        chatsButton.toolTipText = tr("Список чатов", "Chat list")
+        val titleLine = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0))
+        titleLine.isOpaque = false
+        titleLine.add(title)
+        titleLine.add(Box.createHorizontalStrut(JBUI.scale(6)))
+        titleLine.add(chatsButton)
 
-        val chatPicker = JComboBox<String>()
-        chatPicker.font = Font("Dialog", Font.PLAIN, 10)
-        chatPicker.background = MercuryTheme.surface
-        chatPicker.foreground = MercuryTheme.text
-        chatPicker.maximumRowCount = 12
+        val subtitle = JLabel(tr("Спросите о проекте или текущем файле.", "Ask about your project or current file."))
+        subtitle.font = MercuryTheme.font(12f)
+        subtitle.foreground = MercuryTheme.muted
 
-        val newChat = JButton("+")
-        styleButton(newChat, secondary = true)
-        newChat.toolTipText = if (russian) "Новый чат" else "New chat"
-        val renameChat = JButton(if (russian) "Переим." else "Rename")
-        styleButton(renameChat, secondary = true)
-        val deleteChat = JButton(if (russian) "Удалить" else "Delete")
-        styleButton(deleteChat, secondary = true)
+        val plus = MercuryButton(null, Glyph.PLUS, MercuryButton.Kind.SECONDARY, 16)
+        plus.forcedSize = Dimension(JBUI.scale(36), JBUI.scale(36))
+        plus.toolTipText = tr("Новый чат", "New chat")
 
-        val titleRow = JPanel(BorderLayout(6, 0))
+        val titleRow = JPanel(BorderLayout())
         titleRow.isOpaque = false
-        titleRow.add(title, BorderLayout.WEST)
-        titleRow.add(newChat, BorderLayout.EAST)
+        titleRow.add(vstack(2, titleLine, subtitle), BorderLayout.CENTER)
+        titleRow.add(centered(plus), BorderLayout.EAST)
 
-        val actions = JPanel(BorderLayout(5, 0))
-        actions.isOpaque = false
-        actions.add(chatPicker, BorderLayout.CENTER)
-        val actionButtons = JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0))
-        actionButtons.isOpaque = false
-        actionButtons.add(renameChat)
-        actionButtons.add(deleteChat)
-        actions.add(actionButtons, BorderLayout.EAST)
+        // Project context row
+        val contextLabel = JLabel(
+            tr("Контекст проекта", "Project context"),
+            GlyphIcon(Glyph.FOLDER, 16, MercuryTheme.muted),
+            SwingConstants.LEFT
+        )
+        contextLabel.iconTextGap = JBUI.scale(10)
+        contextLabel.font = MercuryTheme.font(12.5f)
+        contextLabel.foreground = MercuryTheme.text
+        val contextName = JLabel(attachableFile()?.second?.name ?: project.name)
+        contextName.font = MercuryTheme.font(12.5f)
+        contextName.foreground = MercuryTheme.text
+        val contextRow = RoundedPanel(MercuryTheme.bubble, MercuryTheme.border, 10, BorderLayout())
+        contextRow.border = JBUI.Borders.empty(10, 12, 10, 14)
+        contextRow.add(contextLabel, BorderLayout.WEST)
+        contextRow.add(contextName, BorderLayout.EAST)
 
-        val topContent = JPanel()
-        topContent.layout = BoxLayout(topContent, BoxLayout.Y_AXIS)
-        topContent.isOpaque = false
-        topContent.add(titleRow)
-        topContent.add(Box.createVerticalStrut(8))
-        topContent.add(actions)
-        top.add(topContent, BorderLayout.CENTER)
+        root.add(vstack(12, titleRow, contextRow), BorderLayout.NORTH)
 
+        // Conversation
         val conversation = object : JPanel(), Scrollable {
             init {
                 layout = BoxLayout(this, BoxLayout.Y_AXIS)
-                background = MercuryTheme.background
-                border = BorderFactory.createEmptyBorder(3, 0, 8, 0)
+                background = MercuryTheme.surface
+                border = JBUI.Borders.empty(4, 0, 8, 0)
             }
 
             // Keep the message column exactly as wide as the visible viewport.
-            // Without this, JScrollPane may retain the panel's preferred width
-            // and clip the right side of message cards.
             override fun getPreferredScrollableViewportSize(): Dimension = preferredSize
             override fun getScrollableUnitIncrement(visibleRect: Rectangle, orientation: Int, direction: Int): Int = 16
             override fun getScrollableBlockIncrement(visibleRect: Rectangle, orientation: Int, direction: Int): Int =
@@ -279,17 +434,19 @@ private class MercuryChatPanel(private val project: Project) : JPanel(BorderLayo
             override fun getScrollableTracksViewportWidth(): Boolean = true
             override fun getScrollableTracksViewportHeight(): Boolean = false
         }
-        val scroll = JScrollPane(conversation)
-        scroll.border = BorderFactory.createEmptyBorder()
-        scroll.viewport.background = MercuryTheme.background
+        val scroll = JBScrollPane(conversation)
+        scroll.border = JBUI.Borders.empty()
+        scroll.viewport.background = MercuryTheme.surface
         scroll.horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_NEVER
 
-        fun currentChat(): MercuryChatStore.Chat? = chatStore.activeChat()
+        var renderedWidth = -1
         fun renderMessages() {
+            val width = scroll.viewport.width
+            if (width <= 0) return
+            renderedWidth = width
             conversation.removeAll()
-            val chat = currentChat()
-            if (chat != null) {
-                chat.messages.forEach { message -> addMessage(conversation, message.author, message.text) }
+            chatStore.activeChat()?.messages?.forEach { message ->
+                addMessage(conversation, message.author, message.text, width)
             }
             conversation.revalidate()
             conversation.repaint()
@@ -297,172 +454,204 @@ private class MercuryChatPanel(private val project: Project) : JPanel(BorderLayo
         }
         scroll.viewport.addComponentListener(object : ComponentAdapter() {
             override fun componentResized(event: ComponentEvent?) {
-                SwingUtilities.invokeLater {
-                    renderMessages()
-                    conversation.revalidate()
-                }
+                if (scroll.viewport.width != renderedWidth) SwingUtilities.invokeLater { renderMessages() }
             }
         })
 
-        fun refreshChatPicker() {
-            val chats = chatStore.chats()
-            chatPicker.removeAllItems()
-            chats.forEach { chat -> chatPicker.addItem(chat.title) }
-            val selectedIndex = chats.indexOfFirst { it.id == chatStore.activeChatId() }
-            if (selectedIndex >= 0) chatPicker.selectedIndex = selectedIndex
-            renameChat.isEnabled = chats.isNotEmpty()
-            deleteChat.isEnabled = chats.size > 1
-        }
-
         chatStore.ensureChat(
-            if (russian) "Новый чат" else "New chat",
-            if (russian) "Привет! Я Mercury — ассистент разработчика. Здесь будут храниться отдельные диалоги." else "Hi! I’m Mercury, your coding assistant. Your conversations will be stored separately here."
+            tr("Новый чат", "New chat"),
+            tr(
+                "Привет! Я Mercury — ассистент по коду рядом с вашим проектом. Могу объяснять код, разбирать проблемы и готовить изменения для вашей проверки.",
+                "Hi! I’m Mercury, your project-side coding assistant. I can explain code, investigate issues, and prepare changes for your review."
+            )
         )
-        refreshChatPicker()
         renderMessages()
 
-        chatPicker.addActionListener {
-            val index = chatPicker.selectedIndex
-            val chats = chatStore.chats()
-            if (index in chats.indices) {
-                chatStore.setActiveChat(chats[index].id)
-                renderMessages()
-            }
+        fun submit(value: String) {
+            if (streaming) return
+            val chat = chatStore.activeChat() ?: return
+            chatStore.addMessage(chat.id, tr("Вы", "You"), value)
+            if (chat.title == tr("Новый чат", "New chat")) chatStore.renameChat(chat.id, value.take(28))
+            chatStore.addMessage(chat.id, "Mercury", "")
+            contextName.text = attachableFile()?.second?.name ?: project.name
+            renderMessages()
+            startStreaming(chat.id)
         }
-        newChat.addActionListener {
+
+        fun showChatMenu(anchor: Component) {
+            val menu = JPopupMenu()
+            chatStore.chats().forEach { chat ->
+                val item = JCheckBoxMenuItem(chat.title, chat.id == chatStore.activeChatId())
+                item.addActionListener {
+                    chatStore.setActiveChat(chat.id)
+                    renderMessages()
+                }
+                menu.add(item)
+            }
+            menu.addSeparator()
+            val rename = JMenuItem(tr("Переименовать чат…", "Rename chat…"))
+            rename.addActionListener {
+                val chat = chatStore.activeChat() ?: return@addActionListener
+                val newTitle = JOptionPane.showInputDialog(
+                    this@MercuryChatPanel,
+                    tr("Название чата:", "Chat name:"),
+                    chat.title
+                )?.trim()
+                if (!newTitle.isNullOrEmpty()) chatStore.renameChat(chat.id, newTitle)
+            }
+            menu.add(rename)
+            val delete = JMenuItem(tr("Удалить чат", "Delete chat"))
+            delete.isEnabled = chatStore.chats().size > 1
+            delete.addActionListener {
+                val chat = chatStore.activeChat() ?: return@addActionListener
+                val answer = JOptionPane.showConfirmDialog(
+                    this@MercuryChatPanel,
+                    tr("Удалить чат «${chat.title}»?", "Delete chat “${chat.title}”?"),
+                    tr("Удаление чата", "Delete chat"),
+                    JOptionPane.YES_NO_OPTION
+                )
+                if (answer == JOptionPane.YES_OPTION) {
+                    chatStore.deleteChat(chat.id)
+                    renderMessages()
+                }
+            }
+            menu.add(delete)
+            menu.show(anchor, 0, anchor.height)
+        }
+
+        chatsButton.action = { showChatMenu(chatsButton) }
+        plus.action = {
             chatStore.createChat(
-                if (russian) "Новый чат" else "New chat",
-                if (russian) "Новый диалог создан. Чем займёмся?" else "A new conversation is ready. What would you like to work on?"
+                tr("Новый чат", "New chat"),
+                tr("Новый диалог создан. Чем займёмся?", "A new conversation is ready. What would you like to work on?")
             )
-            refreshChatPicker()
             renderMessages()
         }
-        renameChat.addActionListener {
-            val chat = currentChat() ?: return@addActionListener
-            val newTitle = JOptionPane.showInputDialog(
-                this,
-                if (russian) "Название чата:" else "Chat name:",
-                chat.title
-            )?.trim()
-            if (!newTitle.isNullOrEmpty()) {
-                chatStore.renameChat(chat.id, newTitle)
-                refreshChatPicker()
-            }
-        }
-        deleteChat.addActionListener {
-            val chat = currentChat() ?: return@addActionListener
-            val answer = JOptionPane.showConfirmDialog(
-                this,
-                if (russian) "Удалить чат «${chat.title}»?" else "Delete chat “${chat.title}”?",
-                if (russian) "Удаление чата" else "Delete chat",
-                JOptionPane.YES_NO_OPTION
-            )
-            if (answer == JOptionPane.YES_OPTION) {
-                chatStore.deleteChat(chat.id)
-                refreshChatPicker()
-                renderMessages()
-            }
+
+        // Quick actions
+        val chips = JPanel(FlowWrapLayout(JBUI.scale(8), JBUI.scale(8)))
+        chips.isOpaque = false
+        listOf(
+            tr("Объяснить текущий файл", "Explain the current file"),
+            tr("Найти потенциальные баги", "Find potential bugs"),
+            tr("Написать unit-тесты", "Write unit tests")
+        ).forEach { prompt ->
+            val chip = MercuryButton(prompt, null, MercuryButton.Kind.CHIP)
+            chip.action = { submit(prompt) }
+            chips.add(chip)
         }
 
-        val bottom = JPanel()
-        bottom.layout = BoxLayout(bottom, BoxLayout.Y_AXIS)
-        bottom.isOpaque = false
-        val context = JLabel(if (russian) "▣  Контекст проекта" else "▣  Project context")
-        context.font = Font("Dialog", Font.PLAIN, 10)
-        context.foreground = MercuryTheme.muted
-        context.border = BorderFactory.createCompoundBorder(
-            BorderFactory.createLineBorder(MercuryTheme.border),
-            BorderFactory.createEmptyBorder(8, 9, 8, 9)
-        )
-        context.alignmentX = LEFT_ALIGNMENT
-        bottom.add(context)
-        bottom.add(Box.createVerticalStrut(8))
+        // Prompt field
+        val input = PromptArea { tr("Сообщение для Mercury AI…", "Message Mercury AI...") }
+        val inputScroll = JBScrollPane(input)
+        inputScroll.border = JBUI.Borders.empty()
+        inputScroll.isOpaque = false
+        inputScroll.viewport.isOpaque = false
+        inputScroll.horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_NEVER
+        inputScroll.preferredSize = Dimension(10, JBUI.scale(46))
 
-        val input = JTextField()
-        input.font = Font("Dialog", Font.PLAIN, 12)
-        input.foreground = MercuryTheme.text
-        input.background = MercuryTheme.surface
-        input.caretColor = MercuryTheme.text
-        input.border = BorderFactory.createCompoundBorder(
-            BorderFactory.createLineBorder(Color(0x45, 0x40, 0x52)),
-            BorderFactory.createEmptyBorder(9, 9, 9, 9)
-        )
-        input.toolTipText = if (russian) "Напишите сообщение Mercury AI..." else "Message Mercury AI..."
-        val send = JButton(if (russian) "Отправить" else "Send")
-        styleButton(send, secondary = false)
+        val send = MercuryButton(tr("Отправить", "Send"), Glyph.SEND, MercuryButton.Kind.PRIMARY, 14)
 
-        fun sendMessage() {
+        fun updateSendState() {
+            if (streaming) {
+                send.glyph = Glyph.STOP
+                send.label = tr("Стоп", "Stop")
+                send.isEnabled = true
+            } else {
+                send.glyph = Glyph.SEND
+                send.label = tr("Отправить", "Send")
+                send.isEnabled = input.text.isNotBlank()
+            }
+        }
+
+        fun sendFromInput() {
+            if (streaming) return
             val value = input.text.trim()
             if (value.isEmpty()) return
-            val chat = currentChat() ?: return
-            chatStore.addMessage(chat.id, if (russian) "Вы" else "You", value)
-            chatStore.addMessage(
-                chat.id,
-                "Mercury",
-                if (russian) "Я получил ваше сообщение. Сейчас чат работает в демонстрационном режиме: ответы ИИ появятся после подключения провайдера на финальном этапе."
-                else "I received your message. The chat is currently in demo mode; AI-generated replies will be available after provider integration in the final stage."
-            )
-            if (chat.title == (if (russian) "Новый чат" else "New chat")) {
-                chatStore.renameChat(chat.id, value.take(28))
-                refreshChatPicker()
-            }
-            renderMessages()
             input.text = ""
+            submit(value)
         }
-        send.addActionListener { sendMessage() }
-        input.addActionListener { sendMessage() }
+        send.action = { if (streaming) stopStreaming() else sendFromInput() }
+        chatRefresh = { renderMessages() }
+        onStreamingChanged = { updateSendState() }
+        updateSendState()
 
-        val inputRow = JPanel(BorderLayout(7, 0))
-        inputRow.isOpaque = false
-        inputRow.add(input, BorderLayout.CENTER)
-        inputRow.add(send, BorderLayout.EAST)
-        bottom.add(inputRow)
-        bottom.add(Box.createVerticalStrut(7))
-        val hint = JLabel(if (russian) "Enter — отправить · История сохраняется в проекте" else "Enter to send · Chats are saved with the project")
-        hint.font = Font("Dialog", Font.PLAIN, 9)
-        hint.foreground = MercuryTheme.muted
-        bottom.add(hint)
+        input.document.addDocumentListener(object : DocumentListener {
+            private fun update() {
+                updateSendState()
+            }
 
-        root.add(top, BorderLayout.NORTH)
+            override fun insertUpdate(e: DocumentEvent?) = update()
+            override fun removeUpdate(e: DocumentEvent?) = update()
+            override fun changedUpdate(e: DocumentEvent?) = update()
+        })
+        // Enter sends, Shift+Enter inserts a new line.
+        input.inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), "mercury-send")
+        input.actionMap.put("mercury-send", object : AbstractAction() {
+            override fun actionPerformed(e: ActionEvent?) = sendFromInput()
+        })
+        input.inputMap.put(
+            KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, InputEvent.SHIFT_DOWN_MASK),
+            DefaultEditorKit.insertBreakAction
+        )
+
+        val hint = JLabel(tr("Enter — отправить · Shift+Enter — новая строка", "Enter to send · Shift + Enter for a new line"))
+        hint.font = MercuryTheme.font(10f)
+        hint.foreground = MercuryTheme.placeholder
+
+        val footerRow = JPanel(BorderLayout(JBUI.scale(8), 0))
+        footerRow.isOpaque = false
+        footerRow.add(hint, BorderLayout.CENTER)
+        footerRow.add(send, BorderLayout.EAST)
+
+        val box = RoundedPanel(MercuryTheme.inputFill, MercuryTheme.border, 14, BorderLayout(0, JBUI.scale(6)))
+        box.border = JBUI.Borders.empty(11, 13, 10, 10)
+        box.add(inputScroll, BorderLayout.CENTER)
+        box.add(footerRow, BorderLayout.SOUTH)
+        input.addFocusListener(object : FocusAdapter() {
+            override fun focusGained(e: FocusEvent?) {
+                box.line = MercuryTheme.mercuryLine
+                box.repaint()
+            }
+
+            override fun focusLost(e: FocusEvent?) {
+                box.line = MercuryTheme.border
+                box.repaint()
+            }
+        })
+
+        val note = JLabel(
+            tr("Демо-интерфейс · ИИ-провайдер будет подключён позже", "Demo interface · AI provider will be connected later"),
+            SwingConstants.CENTER
+        )
+        note.font = MercuryTheme.font(10.5f)
+        note.foreground = MercuryTheme.placeholder
+
+        val above = JPanel(BorderLayout(0, JBUI.scale(12)))
+        above.isOpaque = false
+        above.add(divider(), BorderLayout.NORTH)
+        above.add(chips, BorderLayout.CENTER)
+
+        val bottom = JPanel(BorderLayout(0, JBUI.scale(10)))
+        bottom.isOpaque = false
+        bottom.add(above, BorderLayout.NORTH)
+        bottom.add(box, BorderLayout.CENTER)
+        bottom.add(note, BorderLayout.SOUTH)
+
         root.add(scroll, BorderLayout.CENTER)
         root.add(bottom, BorderLayout.SOUTH)
         return root
     }
 
-    private fun addMessage(target: JPanel, author: String, message: String) {
+    private fun addMessage(target: JPanel, author: String, message: String, viewportWidth: Int) {
         val isMercury = author == "Mercury"
-        val row = JPanel(FlowLayout(if (isMercury) FlowLayout.LEFT else FlowLayout.RIGHT, 0, 0))
-        row.background = MercuryTheme.background
-        row.alignmentX = LEFT_ALIGNMENT
-        row.maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
+        val avatarSize = 30
+        val gap = JBUI.scale(10)
+        val padH = JBUI.scale(13)
+        val padV = JBUI.scale(10)
 
-        val card = JPanel(BorderLayout(0, 8))
-        card.background = if (isMercury) MercuryTheme.surface else MercuryTheme.surfaceRaised
-        card.border = BorderFactory.createCompoundBorder(
-            BorderFactory.createLineBorder(if (isMercury) MercuryTheme.border else Color(0x4A, 0x40, 0x68)),
-            BorderFactory.createEmptyBorder(10, 11, 10, 11)
-        )
-        card.preferredSize = Dimension(310, 100)
-        card.maximumSize = Dimension(310, Int.MAX_VALUE)
-
-        val header = JPanel(BorderLayout(8, 0))
-        header.isOpaque = false
-        val name = JLabel(author)
-        name.font = Font("Dialog", Font.BOLD, 10)
-        name.foreground = if (isMercury) MercuryTheme.accentText else MercuryTheme.text
-        header.add(name, BorderLayout.WEST)
-
-        val copy = JButton(if (russian) "Копировать" else "Copy")
-        copy.font = Font("Dialog", Font.PLAIN, 9)
-        copy.foreground = MercuryTheme.muted
-        copy.background = card.background
-        copy.isFocusPainted = false
-        copy.border = BorderFactory.createEmptyBorder(2, 5, 2, 5)
-        copy.addActionListener {
-            Toolkit.getDefaultToolkit().systemClipboard.setContents(java.awt.datatransfer.StringSelection(message), null)
-            copy.text = if (russian) "Скопировано" else "Copied"
-        }
-        header.add(copy, BorderLayout.EAST)
+        val bubbleOuter = if (isMercury) viewportWidth - JBUI.scale(avatarSize) - gap else (viewportWidth * 0.88).toInt()
+        val textWidth = (bubbleOuter - 2 * padH - 2).coerceAtLeast(JBUI.scale(120))
 
         val body = JEditorPane()
         body.contentType = "text/html"
@@ -470,22 +659,76 @@ private class MercuryChatPanel(private val project: Project) : JPanel(BorderLayo
         body.isFocusable = false
         body.isOpaque = false
         body.putClientProperty(JEditorPane.HONOR_DISPLAY_PROPERTIES, true)
-        body.font = Font("Dialog", Font.PLAIN, 11)
+        body.font = MercuryTheme.font(12f)
         body.foreground = MercuryTheme.text
-        body.text = markdownToHtml(message)
-        // Ask Swing's HTML renderer to lay out the message at the card's
-        // actual content width, then use the measured height. A character-count
-        // estimate clips long lines and mismeasures wrapped Markdown/code.
-        body.setSize(Dimension(286, 1_000_000))
+        body.text = markdownToHtml(message.ifBlank { "…" })
+        // Lay the message out at its real width, then use the measured height.
+        body.setSize(Dimension(textWidth, 1_000_000))
         val measuredHeight = body.preferredSize.height
-        body.preferredSize = Dimension(286, maxOf(28, measuredHeight))
+        body.preferredSize = Dimension(textWidth, maxOf(JBUI.scale(22), measuredHeight))
 
-        card.add(header, BorderLayout.NORTH)
-        card.add(body, BorderLayout.CENTER)
-        row.add(card)
+        val menu = JPopupMenu()
+        val copy = JMenuItem(tr("Копировать", "Copy"))
+        copy.addActionListener {
+            Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(message), null)
+        }
+        menu.add(copy)
+        body.componentPopupMenu = menu
+
+        val bubble = RoundedPanel(
+            if (isMercury) MercuryTheme.bubble else MercuryTheme.userBubble,
+            if (isMercury) MercuryTheme.border else MercuryTheme.mercuryLine,
+            12,
+            BorderLayout()
+        )
+        bubble.border = JBUI.Borders.empty(padV, padH, padV, padH)
+        bubble.add(body, BorderLayout.CENTER)
+
+        val row: JPanel
+        if (isMercury) {
+            val name = JLabel("Mercury")
+            name.font = MercuryTheme.font(12f, Font.BOLD)
+            name.foreground = MercuryTheme.text
+            val role = JLabel(tr("Ассистент", "Assistant"))
+            role.font = MercuryTheme.font(11.5f)
+            role.foreground = MercuryTheme.muted
+            val nameLine = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(8), 0))
+            nameLine.isOpaque = false
+            nameLine.add(name)
+            nameLine.add(role)
+
+            val bubbleSlot = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0))
+            bubbleSlot.isOpaque = false
+            bubbleSlot.add(bubble)
+
+            val column = JPanel(BorderLayout(0, JBUI.scale(5)))
+            column.isOpaque = false
+            column.add(nameLine, BorderLayout.NORTH)
+            column.add(bubbleSlot, BorderLayout.CENTER)
+
+            val avatarSlot = JPanel(BorderLayout())
+            avatarSlot.isOpaque = false
+            avatarSlot.add(brandTile(avatarSize, 9), BorderLayout.NORTH)
+
+            row = JPanel(BorderLayout(gap, 0))
+            row.isOpaque = false
+            row.add(avatarSlot, BorderLayout.WEST)
+            row.add(column, BorderLayout.CENTER)
+        } else {
+            row = JPanel(FlowLayout(FlowLayout.RIGHT, 0, 0))
+            row.isOpaque = false
+            row.add(bubble)
+        }
+        row.alignmentX = Component.LEFT_ALIGNMENT
+        row.maximumSize = Dimension(Int.MAX_VALUE, row.preferredSize.height)
+
         target.add(row)
-        target.add(Box.createVerticalStrut(9))
+        target.add(Box.createVerticalStrut(JBUI.scale(14)))
     }
+
+    // ---------------------------------------------------------------------------------
+    // Markdown -> HTML for message bodies (colors follow the design tokens)
+    // ---------------------------------------------------------------------------------
 
     private fun markdownToHtml(markdown: String): String {
         val output = StringBuilder()
@@ -503,6 +746,15 @@ private class MercuryChatPanel(private val project: Project) : JPanel(BorderLayo
             }
         }
 
+        fun appendCodeBlock() {
+            val label = if (codeLanguage.isBlank()) "CODE" else escapeHtml(codeLanguage.uppercase())
+            output.append("<div style='margin:7px 0 0 0;padding:4px 9px;background:#12141B;color:#9486E8;font-size:9px;font-weight:bold;border:1px solid #303440;'>")
+            output.append(label)
+            output.append("</div><pre style='margin:0 0 9px 0;padding:9px;background:#090B10;color:#E8EAF0;border:1px solid #303440;font-family:monospace;font-size:11px;white-space:pre-wrap;'>")
+            output.append(escapeHtml(code.toString().trimEnd()))
+            output.append("</pre>")
+        }
+
         while (index < lines.size) {
             val line = lines[index]
             if (line.trimStart().startsWith("```")) {
@@ -512,12 +764,7 @@ private class MercuryChatPanel(private val project: Project) : JPanel(BorderLayo
                     codeLanguage = line.trim().removePrefix("```").trim()
                     code.clear()
                 } else {
-                    val label = if (codeLanguage.isBlank()) "CODE" else escapeHtml(codeLanguage.uppercase())
-                    output.append("<div style='margin:7px 0 3px 0;padding:4px 8px;background:#191722;color:#A99BF2;font-size:9px;font-weight:bold;'>")
-                    output.append(label)
-                    output.append("</div><pre style='margin:0 0 9px 0;padding:9px;background:#101219;color:#D9D5F5;border:1px solid #383342;font-family:monospace;font-size:10px;white-space:pre-wrap;'>")
-                    output.append(escapeHtml(code.toString().trimEnd()))
-                    output.append("</pre>")
+                    appendCodeBlock()
                     inCode = false
                 }
                 index++
@@ -543,10 +790,9 @@ private class MercuryChatPanel(private val project: Project) : JPanel(BorderLayo
             when {
                 heading != null -> {
                     closeList()
-                    val level = heading.groupValues[1].length
-                    val size = when (level) { 1 -> 15; 2 -> 13; else -> 12 }
-                    output.append("<div style='margin:7px 0 4px 0;color:#C5BCFF;font-size:")
-                        .append(size).append("px;font-weight:bold;'>")
+                    val size = when (heading.groupValues[1].length) { 1 -> 16; 2 -> 14; else -> 13 }
+                    output.append("<div style='margin:7px 0 4px 0;color:#E8EAF0;font-size:").append(size)
+                        .append("px;font-weight:bold;'>")
                         .append(renderInlineMarkdown(heading.groupValues[2])).append("</div>")
                 }
                 bullet != null -> {
@@ -564,12 +810,12 @@ private class MercuryChatPanel(private val project: Project) : JPanel(BorderLayo
                 }
                 trimmed.startsWith("> ") -> {
                     closeList()
-                    output.append("<div style='margin:5px 0;padding:5px 8px;border-left:3px solid #7666D6;color:#AEB2C0;background:#191722;'>")
+                    output.append("<div style='margin:5px 0;padding:5px 8px;border-left:3px solid #9486E8;color:#89909F;background:#12141B;'>")
                         .append(renderInlineMarkdown(trimmed.removePrefix("> "))).append("</div>")
                 }
                 trimmed == "---" || trimmed == "***" -> {
                     closeList()
-                    output.append("<hr style='border:0;border-top:1px solid #383342;margin:7px 0;'>")
+                    output.append("<hr style='border:0;border-top:1px solid #303440;margin:7px 0;'>")
                 }
                 else -> {
                     closeList()
@@ -580,21 +826,19 @@ private class MercuryChatPanel(private val project: Project) : JPanel(BorderLayo
             index++
         }
 
-        if (inCode) {
-            output.append("<pre style='margin:0 0 9px 0;padding:9px;background:#101219;color:#D9D5F5;border:1px solid #383342;font-family:monospace;font-size:10px;white-space:pre-wrap;'>")
-            output.append(escapeHtml(code.toString().trimEnd()))
-            output.append("</pre>")
-        }
+        if (inCode) appendCodeBlock()
         closeList()
-        return "<html><body style='margin:0;background:transparent;color:#E5E7EB;font-family:Dialog,Arial,sans-serif;font-size:11px;line-height:1.55;'>$output</body></html>"
+        return "<html><body style='margin:0;background:transparent;color:#E8EAF0;font-family:Dialog,Arial,sans-serif;font-size:12px;line-height:1.55;'>$output</body></html>"
     }
 
     private fun renderInlineMarkdown(value: String): String {
         var html = escapeHtml(value)
         html = Regex("\\*\\*(.+?)\\*\\*").replace(html, "<b>$1</b>")
         html = Regex("(?<!\\*)\\*([^*]+)\\*(?!\\*)").replace(html, "<i>$1</i>")
-        html = Regex("`([^`]+)`").replace(html,
-            "<code style='background:#302B3D;color:#D0C7FF;padding:2px 4px;font-family:monospace;'>$1</code>")
+        html = Regex("`([^`]+)`").replace(
+            html,
+            "<code style='background:#232733;color:#C9C1F7;padding:2px 4px;font-family:monospace;'>$1</code>"
+        )
         return html
     }
 
@@ -604,86 +848,271 @@ private class MercuryChatPanel(private val project: Project) : JPanel(BorderLayo
         .replace(">", "&gt;")
         .replace("\"", "&quot;")
 
-    private fun createInfoPage(titleText: String, subtitleText: String, cardTitle: String, description: String): JPanel {
-        val panel = JPanel()
-        panel.layout = BoxLayout(panel, BoxLayout.Y_AXIS)
-        panel.background = MercuryTheme.background
-        panel.border = BorderFactory.createEmptyBorder(17, 14, 14, 14)
+    // ---------------------------------------------------------------------------------
+    // Info and settings pages
+    // ---------------------------------------------------------------------------------
+
+    private fun pageTitleBlock(titleText: String, subtitleText: String): JPanel {
         val title = JLabel(titleText)
-        title.font = Font("Dialog", Font.BOLD, 17)
+        title.font = MercuryTheme.font(19f, Font.BOLD)
         title.foreground = MercuryTheme.text
         val subtitle = JLabel("<html><div style='width:250px'>$subtitleText</div></html>")
-        subtitle.font = Font("Dialog", Font.PLAIN, 10)
+        subtitle.font = MercuryTheme.font(12f)
         subtitle.foreground = MercuryTheme.muted
-        panel.add(title)
-        panel.add(Box.createVerticalStrut(5))
-        panel.add(subtitle)
-        panel.add(Box.createVerticalStrut(18))
-        panel.add(card(cardTitle, description))
-        return panel
+        return vstack(4, title, subtitle)
+    }
+
+    private fun createInfoPage(titleText: String, subtitleText: String, cardTitle: String, description: String): JPanel {
+        val page = JPanel(BorderLayout())
+        page.background = MercuryTheme.surface
+        page.border = JBUI.Borders.empty(18, 16, 14, 16)
+        page.add(vstack(16, pageTitleBlock(titleText, subtitleText), card(cardTitle, description)), BorderLayout.NORTH)
+        return page
     }
 
     private fun createSettingsPage(): JPanel {
-        val panel = JPanel()
-        panel.layout = BoxLayout(panel, BoxLayout.Y_AXIS)
-        panel.background = MercuryTheme.background
-        panel.border = BorderFactory.createEmptyBorder(17, 14, 14, 14)
-        val title = JLabel(if (russian) "Настройки" else "Settings")
-        title.font = Font("Dialog", Font.BOLD, 17)
-        title.foreground = MercuryTheme.text
-        panel.add(title)
-        panel.add(Box.createVerticalStrut(5))
-        val subtitle = JLabel(if (russian) "Настройте работу Mercury в IDE." else "Control how Mercury works in your IDE.")
-        subtitle.font = Font("Dialog", Font.PLAIN, 10)
-        subtitle.foreground = MercuryTheme.muted
-        panel.add(subtitle)
-        panel.add(Box.createVerticalStrut(16))
-        panel.add(card(if (russian) "Внешний вид и язык" else "Appearance and language",
-            if (russian) "Тёмная тема активна. Переключение RU / EN находится в нижней части панели." else "Dark theme is active. Use the RU / EN switch at the bottom of the navigation bar."))
-        panel.add(Box.createVerticalStrut(10))
-        panel.add(card(if (russian) "ИИ-провайдер" else "AI provider",
-            if (russian) "Не подключён. Интеграцию API оставляем на финальный этап разработки." else "Not connected. API integration is reserved for the final development stage."))
-        return panel
+        val settings = MercurySettings.getInstance()
+        val app = ApplicationManager.getApplication()
+        var provider = settings.provider
+
+        fun ui(block: () -> Unit) = app.invokeLater(Runnable { block() }, ModalityState.any())
+
+        // Interface language (EN | RU)
+        val languageControl = RoundedPanel(
+            MercuryTheme.bubble, MercuryTheme.border, 10,
+            FlowLayout(FlowLayout.LEFT, JBUI.scale(2), JBUI.scale(2))
+        )
+        listOf("EN" to false, "RU" to true).forEach { (label, isRussian) ->
+            val button = MercuryButton(label, null, MercuryButton.Kind.NAV)
+            button.forcedSize = Dimension(JBUI.scale(44), JBUI.scale(26))
+            button.selected = russian == isRussian
+            button.action = {
+                russian = isRussian
+                showPage(MercuryPage.SETTINGS)
+            }
+            languageControl.add(button)
+        }
+        val languageSlot = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0))
+        languageSlot.isOpaque = false
+        languageSlot.add(languageControl)
+
+        // Provider fields
+        val baseField = JTextField(settings.baseUrl)
+        val modelField = JTextField(settings.model)
+        val keyField = JPasswordField()
+        val keyCaption = JLabel()
+        fun keyCaptionText(saved: Boolean): String =
+            if (saved) tr("API-ключ (сохранён — оставьте пустым, чтобы не менять)", "API key (saved — leave empty to keep it)")
+            else tr("API-ключ", "API key")
+        keyCaption.text = keyCaptionText(false)
+        inBackground {
+            val saved = try {
+                !MercurySecrets.get().isNullOrEmpty()
+            } catch (e: Exception) {
+                false
+            }
+            ui { keyCaption.text = keyCaptionText(saved) }
+        }
+
+        // Provider selector
+        val providerControl = RoundedPanel(
+            MercuryTheme.bubble, MercuryTheme.border, 10,
+            FlowLayout(FlowLayout.LEFT, JBUI.scale(2), JBUI.scale(2))
+        )
+        val providerButtons = mutableMapOf<MercuryProvider, MercuryButton>()
+        fun selectProvider(next: MercuryProvider) {
+            val previous = provider
+            provider = next
+            if (baseField.text.isBlank() || baseField.text.trim() == previous.defaultBaseUrl) baseField.text = next.defaultBaseUrl
+            if (modelField.text.isBlank() || modelField.text.trim() == previous.defaultModel) modelField.text = next.defaultModel
+            providerButtons.forEach { (key, button) -> button.selected = key == next }
+        }
+        MercuryProvider.values().forEach { option ->
+            val button = MercuryButton(option.label, null, MercuryButton.Kind.NAV)
+            button.selected = option == provider
+            button.action = { selectProvider(option) }
+            providerButtons[option] = button
+            providerControl.add(button)
+        }
+        val providerSlot = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0))
+        providerSlot.isOpaque = false
+        providerSlot.add(providerControl)
+
+        // Status
+        val statusHost = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0))
+        statusHost.isOpaque = false
+        val statusDetail = JLabel()
+        statusDetail.font = MercuryTheme.font(11f)
+        statusDetail.foreground = MercuryTheme.muted
+        fun setStatus(text: String, color: Color, detail: String = "") {
+            statusHost.removeAll()
+            statusHost.add(statusPill(text, color))
+            statusDetail.text =
+                if (detail.isBlank()) "" else "<html><div style='width:240px'>${escapeHtml(detail.take(240))}</div></html>"
+            statusHost.revalidate()
+            statusHost.repaint()
+        }
+        setStatus(tr("Не проверено", "Not tested"), MercuryTheme.muted)
+
+        fun persistFields(): String {
+            settings.provider = provider
+            settings.baseUrl = baseField.text.trim()
+            settings.model = modelField.text.trim()
+            return String(keyField.password).trim()
+        }
+
+        // Buttons
+        val save = MercuryButton(tr("Сохранить", "Save"), null, MercuryButton.Kind.PRIMARY)
+        save.action = {
+            val typed = persistFields()
+            inBackground {
+                if (typed.isNotEmpty()) MercurySecrets.set(typed)
+                ui {
+                    if (typed.isNotEmpty()) {
+                        keyField.text = ""
+                        keyCaption.text = keyCaptionText(true)
+                    }
+                    setStatus(tr("Сохранено", "Saved"), MercuryTheme.muted)
+                }
+            }
+        }
+
+        val test = MercuryButton(tr("Проверить подключение", "Test connection"), null, MercuryButton.Kind.SECONDARY)
+        test.action = {
+            val typed = persistFields()
+            val selected = provider
+            val base = baseField.text.trim().ifBlank { selected.defaultBaseUrl }
+            val model = modelField.text.trim().ifBlank { selected.defaultModel }
+            setStatus(tr("Проверка…", "Checking…"), MercuryTheme.warning)
+            inBackground {
+                if (typed.isNotEmpty()) {
+                    MercurySecrets.set(typed)
+                    ui {
+                        keyField.text = ""
+                        keyCaption.text = keyCaptionText(true)
+                    }
+                }
+                val key = try {
+                    MercurySecrets.get().orEmpty()
+                } catch (e: Exception) {
+                    ""
+                }
+                val config = ProviderConfig(selected, base, model, key)
+                val problem = validateConfig(config, russian)
+                if (problem != null) {
+                    ui { setStatus(tr("Ошибка", "Error"), MercuryTheme.danger, problem) }
+                } else {
+                    val finished = AtomicBoolean(false)
+                    val handle = StreamHandle()
+                    fun report(text: String, color: Color, detail: String = "") {
+                        if (finished.compareAndSet(false, true)) ui { setStatus(text, color, detail) }
+                    }
+                    MercuryAiClient.stream(
+                        config,
+                        "",
+                        listOf(ChatTurn("user", "Reply with the single word OK.")),
+                        object : StreamListener {
+                            override fun onDelta(text: String) {
+                                report(tr("Подключено", "Connected"), MercuryTheme.success)
+                                handle.cancel()
+                            }
+
+                            override fun onDone() = report(tr("Подключено", "Connected"), MercuryTheme.success)
+                            override fun onError(message: String) =
+                                report(tr("Ошибка", "Error"), MercuryTheme.danger, message)
+                        },
+                        handle,
+                        16
+                    )
+                }
+            }
+        }
+
+        val forget = MercuryButton(tr("Удалить ключ", "Delete key"), null, MercuryButton.Kind.GHOST)
+        forget.action = {
+            inBackground {
+                MercurySecrets.set(null)
+                ui {
+                    keyCaption.text = keyCaptionText(false)
+                    setStatus(tr("Ключ удалён", "Key deleted"), MercuryTheme.muted)
+                }
+            }
+        }
+
+        val buttonsRow = JPanel(FlowWrapLayout(JBUI.scale(8), JBUI.scale(8)))
+        buttonsRow.isOpaque = false
+        buttonsRow.add(save)
+        buttonsRow.add(test)
+        buttonsRow.add(forget)
+
+        val providerExtra = vstack(
+            12,
+            providerSlot,
+            fieldBox(JLabel(tr("Базовый URL", "Base URL")), baseField),
+            fieldBox(JLabel(tr("Модель", "Model")), modelField),
+            fieldBox(keyCaption, keyField),
+            buttonsRow,
+            vstack(6, statusHost, statusDetail)
+        )
+
+        val content = JPanel(BorderLayout())
+        content.isOpaque = false
+        content.border = JBUI.Borders.empty(18, 16, 14, 16)
+        content.add(
+            vstack(
+                16,
+                pageTitleBlock(
+                    tr("Настройки", "Settings"),
+                    tr("Настройте работу Mercury в IDE.", "Control how Mercury works in your IDE.")
+                ),
+                card(
+                    tr("Внешний вид и язык", "Appearance and language"),
+                    tr("Тёмная тема активна. Выберите язык интерфейса.", "Dark theme is active. Choose the interface language."),
+                    languageSlot
+                ),
+                card(
+                    tr("ИИ-провайдер", "AI provider"),
+                    tr(
+                        "Открытый файл и выделенный фрагмент отправляются провайдеру вместе с запросом (файлы с секретами — .env, ключи — не отправляются). Ключ хранится в защищённом хранилище IDE.",
+                        "The open file and selected fragment are sent to the provider with your request (secrets files such as .env and keys are never sent). The key is kept in the IDE's secure storage."
+                    ),
+                    providerExtra
+                )
+            ),
+            BorderLayout.NORTH
+        )
+
+        val scroll = JBScrollPane(content)
+        scroll.border = JBUI.Borders.empty()
+        scroll.viewport.background = MercuryTheme.surface
+        scroll.horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_NEVER
+
+        val page = JPanel(BorderLayout())
+        page.background = MercuryTheme.surface
+        page.add(scroll, BorderLayout.CENTER)
+        return page
     }
 
-    private fun card(titleText: String, description: String): JPanel {
-        val panel = JPanel()
-        panel.layout = BoxLayout(panel, BoxLayout.Y_AXIS)
-        panel.background = MercuryTheme.surface
-        panel.border = BorderFactory.createCompoundBorder(
-            BorderFactory.createLineBorder(MercuryTheme.border),
-            BorderFactory.createEmptyBorder(12, 12, 12, 12)
-        )
+    private fun card(titleText: String, description: String, extra: Component? = null): RoundedPanel {
+        val panel = RoundedPanel(MercuryTheme.raised, MercuryTheme.border, 12, BorderLayout())
+        panel.border = JBUI.Borders.empty(14, 14, 14, 14)
         val title = JLabel(titleText)
-        title.font = Font("Dialog", Font.BOLD, 12)
-        title.foreground = MercuryTheme.accentText
-        val body = JLabel("<html><div style='width:260px; color:#A0A5B2'>$description</div></html>")
-        body.font = Font("Dialog", Font.PLAIN, 10)
-        panel.add(title)
-        panel.add(Box.createVerticalStrut(8))
-        panel.add(body)
-        panel.alignmentX = LEFT_ALIGNMENT
-        panel.maximumSize = Dimension(Int.MAX_VALUE, 180)
+        title.font = MercuryTheme.font(13f, Font.BOLD)
+        title.foreground = MercuryTheme.text
+        val body = JLabel("<html><div style='width:240px'>$description</div></html>")
+        body.font = MercuryTheme.font(12f)
+        body.foreground = MercuryTheme.muted
+        val items = if (extra == null) arrayOf<Component>(title, body) else arrayOf(title, body, extra)
+        panel.add(vstack(8, *items), BorderLayout.CENTER)
         return panel
-    }
-
-    private fun styleButton(button: JButton, secondary: Boolean) {
-        button.font = Font("Dialog", Font.BOLD, 10)
-        button.foreground = if (secondary) MercuryTheme.accentText else Color.WHITE
-        button.background = if (secondary) MercuryTheme.surfaceRaised else MercuryTheme.accent
-        button.isFocusPainted = false
-        button.border = BorderFactory.createCompoundBorder(
-            BorderFactory.createLineBorder(if (secondary) MercuryTheme.border else MercuryTheme.accent),
-            BorderFactory.createEmptyBorder(7, 10, 7, 10)
-        )
     }
 
     private fun pageTitle(page: MercuryPage): String = when (page) {
-        MercuryPage.CHAT -> if (russian) "Чат" else "Chat"
-        MercuryPage.ANALYZE -> if (russian) "Анализ" else "Analyze"
-        MercuryPage.FIX -> if (russian) "Исправление" else "Fix"
-        MercuryPage.GENERATE -> if (russian) "Генерация" else "Generate"
-        MercuryPage.CONTEXT -> if (russian) "Контекст" else "Context"
-        MercuryPage.SETTINGS -> if (russian) "Настройки" else "Settings"
+        MercuryPage.CHAT -> tr("Чат", "Chat")
+        MercuryPage.ANALYZE -> tr("Анализ", "Analyze")
+        MercuryPage.FIX -> tr("Исправление", "Fix")
+        MercuryPage.GENERATE -> tr("Генерация", "Generate")
+        MercuryPage.CONTEXT -> tr("Контекст", "Context")
+        MercuryPage.SETTINGS -> tr("Настройки", "Settings")
     }
 }
