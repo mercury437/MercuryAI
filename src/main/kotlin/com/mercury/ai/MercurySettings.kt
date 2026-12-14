@@ -32,13 +32,17 @@ data class ProviderConfig(
     val model: String,
     val apiKey: String,
     val temperature: Double? = null,
-    val maxTokens: Int = 4096
+    val maxTokens: Int = 4096,
+    val profileId: String? = null
 )
 
 @Service(Service.Level.APP)
 @State(name = "MercuryAISettings", storages = [Storage("mercury-ai.xml")])
 class MercurySettings : PersistentStateComponent<MercurySettings.State> {
     class Profile {
+        var id: String = ""
+        var name: String = ""
+        var protocol: String = ""
         var baseUrl: String = ""
         var model: String = ""
         var temperature: String = ""
@@ -50,30 +54,54 @@ class MercurySettings : PersistentStateComponent<MercurySettings.State> {
         var russian: Boolean = true
         var openai: Profile = Profile()
         var anthropic: Profile = Profile()
+        var activeProfile: String = ""
+        var profiles: MutableList<Profile> = mutableListOf()
 
-        // Read settings created by 0.1.0 once. The old unscoped key requires re-entry.
+        // Migrate the original fields and then the two provider slots from 1.0.
         var baseUrl: String = ""
         var model: String = ""
     }
 
-    private var state = State()
+    private var state = State().also(::migrate)
 
     override fun getState(): State = state
 
     override fun loadState(state: State) {
+        migrate(state)
         this.state = state
-        val profile = profile(provider)
-        if (profile.baseUrl.isBlank()) profile.baseUrl = state.baseUrl
-        if (profile.model.isBlank()) profile.model = state.model
-        state.baseUrl = ""
-        state.model = ""
     }
 
-    var provider: MercuryProvider
-        get() = MercuryProvider.from(state.provider)
-        set(value) {
-            state.provider = value.name
+    private fun migrate(saved: State) {
+        if (saved.profiles.isNotEmpty()) return
+        val oldProvider = MercuryProvider.from(saved.provider)
+        val oldProfile = if (oldProvider == MercuryProvider.OPENAI) saved.openai else saved.anthropic
+        if (oldProfile.baseUrl.isBlank()) oldProfile.baseUrl = saved.baseUrl
+        if (oldProfile.model.isBlank()) oldProfile.model = saved.model
+        saved.openai.apply {
+            id = defaultId(MercuryProvider.OPENAI)
+            name = "OpenAI"
+            protocol = MercuryProvider.OPENAI.name
         }
+        saved.anthropic.apply {
+            id = defaultId(MercuryProvider.ANTHROPIC)
+            name = "Anthropic"
+            protocol = MercuryProvider.ANTHROPIC.name
+        }
+        saved.profiles = mutableListOf(saved.openai, saved.anthropic, Profile().apply {
+            id = "local-ollama"
+            name = "Ollama"
+            protocol = MercuryProvider.OPENAI.name
+            baseUrl = "http://localhost:11434/v1"
+            model = "qwen2.5-coder"
+        })
+        saved.activeProfile = defaultId(oldProvider)
+        saved.openai = Profile()
+        saved.anthropic = Profile()
+        saved.baseUrl = ""
+        saved.model = ""
+    }
+
+    val provider: MercuryProvider get() = config().provider
 
     var russian: Boolean
         get() = state.russian
@@ -81,31 +109,57 @@ class MercurySettings : PersistentStateComponent<MercurySettings.State> {
             state.russian = value
         }
 
-    private fun profile(provider: MercuryProvider): Profile = when (provider) {
-        MercuryProvider.OPENAI -> state.openai
-        MercuryProvider.ANTHROPIC -> state.anthropic
+    internal val activeProfileId: String get() = activeProfile().id
+
+    private fun activeProfile(): Profile = state.profiles.firstOrNull { it.id == state.activeProfile } ?: state.profiles.first()
+
+    internal fun profiles(): List<Pair<String, String>> = state.profiles.map { it.id to it.name }
+
+    internal fun activateProfile(id: String) {
+        if (state.profiles.any { it.id == id }) state.activeProfile = id
     }
 
-    fun config(provider: MercuryProvider = this.provider): ProviderConfig {
-        val profile = profile(provider)
+    fun config(): ProviderConfig = activeProfile().toConfig()
+
+    fun config(provider: MercuryProvider): ProviderConfig =
+        state.profiles.firstOrNull { it.id == defaultId(provider) }?.toConfig()
+            ?: ProviderConfig(provider, provider.defaultBaseUrl, provider.defaultModel, "")
+
+    internal fun config(id: String): ProviderConfig? =
+        state.profiles.firstOrNull { it.id == id }?.toConfig()
+
+    private fun Profile.toConfig(): ProviderConfig {
+        val provider = MercuryProvider.from(protocol)
         return ProviderConfig(
             provider,
-            profile.baseUrl.ifBlank { provider.defaultBaseUrl },
-            profile.model.ifBlank { provider.defaultModel },
+            baseUrl.ifBlank { provider.defaultBaseUrl },
+            model.ifBlank { provider.defaultModel },
             "",
-            profile.temperature.toDoubleOrNull(),
-            profile.maxTokens
+            temperature.toDoubleOrNull(),
+            maxTokens,
+            id
         )
     }
 
     fun save(config: ProviderConfig) {
-        val profile = profile(config.provider)
+        val id = config.profileId ?: defaultId(config.provider)
+        val name = state.profiles.firstOrNull { it.id == id }?.name ?: config.provider.label
+        saveProfile(id, name, config)
+    }
+
+    internal fun saveProfile(id: String, name: String, config: ProviderConfig) {
+        val profile = state.profiles.firstOrNull { it.id == id } ?: Profile().also { state.profiles.add(it) }
+        profile.id = id
+        profile.name = name
+        profile.protocol = config.provider.name
         profile.baseUrl = config.baseUrl
         profile.model = config.model
         profile.temperature = config.temperature?.toString().orEmpty()
         profile.maxTokens = config.maxTokens
-        provider = config.provider
+        state.activeProfile = id
     }
+
+    private fun defaultId(provider: MercuryProvider): String = "default:${provider.name}"
 
     companion object {
         fun getInstance(): MercurySettings =
@@ -135,7 +189,9 @@ internal object MercurySecrets {
     private fun attributes(config: ProviderConfig): CredentialAttributes {
         val url = checkNotNull(normalizedBaseUrl(config.baseUrl))
         val digest = MessageDigest.getInstance("SHA-256").digest(url.toByteArray(Charsets.UTF_8))
-        val scope = "${config.provider.name}:${HexFormat.of().formatHex(digest)}"
+        // Preserve the key for a migrated 1.0 profile. New profiles each have their own scope.
+        val profile = config.profileId?.takeUnless { it == "default:${config.provider.name}" }
+        val scope = listOfNotNull(config.provider.name, profile, HexFormat.of().formatHex(digest)).joinToString(":")
         return CredentialAttributes(generateServiceName("MercuryAI", scope))
     }
 

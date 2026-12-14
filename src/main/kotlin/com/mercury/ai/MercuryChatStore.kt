@@ -1,5 +1,7 @@
 package com.mercury.ai
 
+import com.google.gson.Gson
+
 import com.intellij.openapi.components.PersistentStateComponent
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.State
@@ -34,6 +36,10 @@ class MercuryChatStore : PersistentStateComponent<MercuryChatStore.State> {
 
         @JvmField
         var messages: MutableList<Message> = mutableListOf()
+
+        // Only the most recent request needs a local copy for regeneration.
+        @JvmField
+        var lastRequestContext: String = ""
     }
 
     class Message {
@@ -45,6 +51,12 @@ class MercuryChatStore : PersistentStateComponent<MercuryChatStore.State> {
 
         @JvmField
         var includeInRequest: Boolean = true
+
+        @JvmField
+        var interrupted: Boolean = false
+
+        @JvmField
+        var notice: String = ""
     }
 
     private var state = State()
@@ -111,6 +123,15 @@ class MercuryChatStore : PersistentStateComponent<MercuryChatStore.State> {
         set(value) {
             state.contextExclusions = value.toMutableList()
         }
+
+    internal fun rememberContext(chat: Chat, attachments: List<ContextAttachment>) {
+        chat.lastRequestContext = Gson().toJson(attachments.toTypedArray())
+    }
+
+    internal fun previousContext(chat: Chat): List<ContextAttachment>? {
+        if (chat.lastRequestContext.isBlank()) return null
+        return runCatching { Gson().fromJson(chat.lastRequestContext, Array<ContextAttachment>::class.java).toList() }.getOrNull()
+    }
 
     fun resetLastResponse(chatId: String): Boolean {
         val chat = state.chats.firstOrNull { it.id == chatId } ?: return false

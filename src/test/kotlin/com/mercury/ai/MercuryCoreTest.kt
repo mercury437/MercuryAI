@@ -113,6 +113,43 @@ class MercuryCoreTest {
     }
 
     @Test
+    fun finalDeltaIsKeptWhenTheProviderHitsItsTokenLimit() {
+        val output = StringBuilder()
+        val response = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"length\"}]}\n\n"
+        assertThrows(Exception::class.java) {
+            MercuryAiClient.readProviderStream(MercuryProvider.OPENAI, response.byteInputStream(), { false }) { output.append(it) }
+        }
+        assertEquals("partial", output.toString())
+    }
+
+    @Test
+    fun classifiesAuthenticationModelQuotaRateAndNetworkFailures() {
+        assertEquals(FailureKind.AUTHENTICATION, classifyApiFailure(401, "unauthorized"))
+        assertEquals(FailureKind.MODEL, classifyApiFailure(404, "model_not_found"))
+        assertEquals(FailureKind.QUOTA, classifyApiFailure(429, "insufficient_quota"))
+        assertEquals(FailureKind.RATE_LIMIT, classifyApiFailure(429, "rate_limit_exceeded"))
+        assertEquals(FailureKind.NETWORK, classifyApiFailure(null, "connect", java.net.ConnectException()))
+    }
+
+    @Test
+    fun reportRejectsInvalidLocationsAndRanksUniqueFindings() {
+        val sources = listOf(ContextAttachment("app.py", "one\ntwo", fileUrl = "file:///test/app.py", firstLine = 10))
+        val response = """
+            {"findings":[
+                {"priority":"low","path":"app.py","line":11,"title":"Consider renaming","detail":"Rename this."},
+                {"priority":"high","path":"app.py","line":10,"title":"Invalid operand"},
+                {"priority":"low","path":"app.py","line":11,"title":"Consider renaming"},
+                {"priority":"critical","path":"../outside","line":1,"title":"Hidden file"},
+                {"priority":"medium","path":"app.py","line":12,"title":"Nonexistent line"}
+            ]}
+        """.trimIndent()
+        val result = sortedFindings(checkNotNull(parseProjectFindings(response, sources)))
+        assertEquals(listOf(10, 11), result.map { it.line })
+        assertEquals(listOf(FindingPriority.HIGH, FindingPriority.LOW), result.map { it.priority })
+        assertTrue(result.all { it.fileUrl == "file:///test/app.py" })
+    }
+
+    @Test
     fun onlyACompleteStringReplacementCanBeReviewed() {
         assertEquals("print('ok')\n", parseReplacement("""{"replacement":"print('ok')\n"}"""))
         assertNull(parseReplacement("""{"replacement":"print('ok')"""))
