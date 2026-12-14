@@ -1,6 +1,12 @@
 package com.mercury.ai
 
 import com.google.gson.JsonParser
+import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.command.WriteCommandAction
+import com.intellij.openapi.util.io.FileUtil
+import com.intellij.openapi.vfs.VfsUtil
+import com.intellij.testFramework.PsiTestUtil
+import java.nio.file.Files
 import com.intellij.openapi.wm.RegisterToolWindowTask
 import com.intellij.openapi.wm.ToolWindowAnchor
 import com.intellij.openapi.wm.ToolWindowManager
@@ -23,7 +29,13 @@ class MercuryToolWindowTest : BasePlatformTestCase() {
         )
         MercuryToolWindowFactory().createToolWindowContent(project, window)
         val panel = window.contentManager.contents.single().component
-        assertEquals(0, descendants(panel).filterIsInstance<JComboBox<*>>().single().selectedIndex)
+        val selectors = descendants(panel).filterIsInstance<JComboBox<*>>()
+        assertEquals(0, selectors.single { it.accessibleContext.accessibleName == "Контекст запроса" }.selectedIndex)
+        val profile = selectors.single { it.accessibleContext.accessibleName == "Профиль API" }
+        assertTrue((0 until profile.itemCount).any { profile.getItemAt(it) == "Ollama" })
+        for (command in listOf("Explain", "Review", "Tests", "Refactor")) {
+            assertNotNull(ActionManager.getInstance().getAction("MercuryAI.Editor.$command"))
+        }
         val buttons = descendants(panel).filterIsInstance<MercuryButton>()
 
         for ((tab, control) in listOf(
@@ -115,6 +127,62 @@ class MercuryToolWindowTest : BasePlatformTestCase() {
         assertEquals(listOf("Welcome", "Review my code", "Regenerated reply"), reopened.activeChat()!!.messages.map { it.text })
         reopened.deleteChat(chat.id)
         assertTrue(reopened.chats().isEmpty())
+    }
+
+    fun testEditorCommandsPreferSelectionAndRefreshTheOriginalSource() {
+        val dir = FileUtil.createTempDirectory("mercury-test", null, true).toPath()
+        val path = Files.writeString(dir.resolve("example.txt"), "header\noriginal\nfooter")
+        PsiTestUtil.addContentRoot(module, checkNotNull(VfsUtil.findFile(dir, true)))
+        val file = checkNotNull(VfsUtil.findFile(path, true))
+        myFixture.openFileInEditor(file)
+        val editor = myFixture.editor
+        val context = MercuryContext(project)
+        assertEquals("header\noriginal\nfooter", context.captureForCommand(editor).single().text)
+        editor.selectionModel.setSelection(7, 15)
+        val first = context.captureForCommand(editor)
+        assertEquals("original", first.single().text)
+        assertEquals(2, first.single().firstLine)
+        assertTrue(context.canResend(first))
+        WriteCommandAction.runWriteCommandAction(project) { editor.document.replaceString(7, 15, "revision") }
+        val refreshed = checkNotNull(context.refreshAttachments(first))
+        assertEquals("original", first.single().text)
+        assertEquals("revision", refreshed.single().text)
+        context.exclusions = listOf("example.txt")
+        assertFalse(context.canResend(first))
+        assertNull(context.refreshAttachments(first))
+        assertTrue(context.captureForCommand(editor).isEmpty())
+    }
+
+    fun testApplyingOnlyOneFixHunkPreservesOtherLines() {
+        val original = "one\nkeep-a\nkeep-b\nkeep-c\nfive\n"
+        val updated = "ONE\nkeep-a\nkeep-b\nkeep-c\nFIVE\n"
+        val hunks = fixHunks(original, updated)
+        assertEquals(2, hunks.size)
+        assertEquals("ONE\nkeep-a\nkeep-b\nkeep-c\nfive\n", applyFixHunks(original, hunks.take(1)))
+        assertEquals(updated, applyFixHunks(original, hunks))
+        for ((before, after) in listOf("a" to "a\n", "a\n" to "a", "" to "new", "old" to "")) {
+            assertEquals(after, applyFixHunks(before, fixHunks(before, after)))
+        }
+    }
+
+    fun testNamedProfilesMigrateAndKeepSettingsSeparate() {
+        val previous = MercurySettings.State().apply {
+            openai.baseUrl = "https://example.com/v1"
+            openai.model = "previous-model"
+        }
+        val settings = MercurySettings()
+        settings.loadState(previous)
+        assertEquals("previous-model", settings.config().model)
+        val original = settings.activeProfileId
+        settings.saveProfile("secondary", "Secondary", settings.config().copy(model = "other-model"))
+        assertEquals("secondary", settings.config().profileId)
+        settings.activateProfile(original)
+        assertEquals("previous-model", settings.config().model)
+        val reopened = MercurySettings()
+        reopened.loadState(XmlSerializer.deserialize(XmlSerializer.serialize(settings.getState()), MercurySettings.State::class.java))
+        assertEquals(original, reopened.activeProfileId)
+        assertEquals("other-model", reopened.config("secondary")?.model)
+        assertTrue(reopened.profiles().any { it.second == "Ollama" })
     }
 
     fun testMarkdownSupportsTablesAndNeverLoadsRemoteImages() {

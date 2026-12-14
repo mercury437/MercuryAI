@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "com.mercury"
-version = "1.0.0"
+version = "1.1.0"
 
 val developmentIde = providers.gradleProperty("developmentIde").orElse("pycharm")
 val verificationProduct = providers.gradleProperty("verificationProduct").orElse("all")
@@ -72,6 +72,9 @@ intellijPlatform {
         changeNotes = providers.fileContents(layout.projectDirectory.file("CHANGELOG.md"))
             .asText.map { markdown ->
                 markdown.lineSequence()
+                    .dropWhile { !it.startsWith("## ") }
+                    .drop(1)
+                    .takeWhile { !it.startsWith("## ") }
                     .filter { it.startsWith("- ") }
                     .joinToString(prefix = "<ul>", postfix = "</ul>", separator = "") {
                         "<li>${it.removePrefix("- ")}</li>"

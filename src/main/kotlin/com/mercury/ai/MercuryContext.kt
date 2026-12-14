@@ -2,10 +2,14 @@ package com.mercury.ai
 
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.editor.Document
+import com.intellij.openapi.editor.Editor
+import com.intellij.openapi.util.TextRange
+import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.project.guessProjectDir
 import com.intellij.openapi.roots.ProjectFileIndex
 import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.openapi.vfs.VirtualFile
@@ -15,15 +19,24 @@ import java.util.Locale
 
 internal enum class ContextMode { NONE, SELECTION, CURRENT_FILE, PROJECT_FILES, WHOLE_PROJECT }
 
+internal enum class SkipReason { FILTERED, UNREADABLE, BUDGET, NOT_REVIEWED }
+
+internal data class SkippedFile(val path: String, val reason: SkipReason)
+
 internal data class ProjectContext(
     val attachments: List<ContextAttachment>,
-    val exceedsLimit: Boolean
+    val skipped: List<SkippedFile>,
+    val omittedSkipCount: Int
 )
 
 internal data class ContextAttachment(
     val path: String,
     val text: String,
-    val truncated: Boolean = false
+    val truncated: Boolean = false,
+    val fileUrl: String = "",
+    val startOffset: Int = -1,
+    val endOffset: Int = -1,
+    val firstLine: Int = 1
 )
 
 internal data class EditTarget(
@@ -66,47 +79,107 @@ internal class MercuryContext(private val project: Project) {
         files.remove(file)
     }
 
-    fun capture(mode: ContextMode): List<ContextAttachment> {
+    fun capture(mode: ContextMode, editor: Editor? = currentEditor()): List<ContextAttachment> {
         if (mode == ContextMode.NONE || mode == ContextMode.WHOLE_PROJECT) return emptyList()
         if (mode == ContextMode.PROJECT_FILES) return captureFiles()
+        if (editor == null || editor.isDisposed) return emptyList()
+        val document = editor.document
+        val file = fileDocuments.getFile(document) ?: return emptyList()
+        val path = eligiblePath(file) ?: return emptyList()
+        val selection = editor.selectionModel
+        val range = if (mode == ContextMode.SELECTION) {
+            if (!selection.hasSelection()) return emptyList()
+            TextRange(selection.selectionStart, selection.selectionEnd)
+        } else null
+        return listOf(attachment(file, path, document, range, MAX_CHARS))
+    }
 
-        val editor = FileEditorManager.getInstance(project).selectedTextEditor ?: return emptyList()
-        val path = fileDocuments.getFile(editor.document)?.let(::eligiblePath) ?: return emptyList()
-        val text = when (mode) {
-            ContextMode.SELECTION -> editor.selectionModel.selectedText
-            else -> editor.document.immutableCharSequence.take(MAX_CHARS + 1).toString()
-        } ?: return emptyList()
-        return listOf(ContextAttachment(path, text.take(MAX_CHARS), text.length > MAX_CHARS))
+    fun currentEditor(): Editor? = FileEditorManager.getInstance(project).selectedTextEditor
+
+    fun captureForCommand(editor: Editor? = currentEditor()): List<ContextAttachment> {
+        val mode = if (editor?.selectionModel?.hasSelection() == true) ContextMode.SELECTION else ContextMode.CURRENT_FILE
+        return capture(mode, editor)
+    }
+
+    fun canResend(original: List<ContextAttachment>): Boolean = original.all { previous ->
+        val file = VirtualFileManager.getInstance().findFileByUrl(previous.fileUrl)
+        file != null && eligiblePath(file) == previous.path
+    }
+
+    fun refreshAttachments(original: List<ContextAttachment>): List<ContextAttachment>? {
+        if (!canResend(original)) return null
+        var remaining = MAX_CHARS
+        return original.mapIndexed { index, previous ->
+            val file = VirtualFileManager.getInstance().findFileByUrl(previous.fileUrl) ?: return null
+            val doc = fileDocuments.getDocument(file) ?: return null
+            val editor = currentEditor()?.takeIf { it.document == doc }
+            val selection = editor?.selectionModel
+            val range = if (previous.startOffset < 0) null else if (selection?.hasSelection() == true) {
+                TextRange(selection.selectionStart, selection.selectionEnd)
+            } else {
+                if (previous.endOffset > doc.textLength || previous.endOffset <= previous.startOffset) return null
+                TextRange(previous.startOffset, previous.endOffset)
+            }
+            val item = attachment(file, previous.path, doc, range, remaining / (original.size - index))
+            remaining -= item.text.length
+            item
+        }
+    }
+
+    private fun attachment(file: VirtualFile, path: String, document: Document, range: TextRange?, limit: Int): ContextAttachment {
+        val start = range?.startOffset ?: 0
+        val end = range?.endOffset ?: document.textLength
+        val text = document.immutableCharSequence.subSequence(start, minOf(end, start + limit)).toString()
+        return ContextAttachment(path, text, end - start > text.length, file.url, range?.startOffset ?: -1, range?.endOffset ?: -1,
+            document.getLineNumber(start) + 1)
     }
 
     fun captureProject(cancelled: () -> Boolean): ProjectContext {
         val attachments = mutableListOf<ContextAttachment>()
+        val skipped = mutableListOf<SkippedFile>()
+        var omitted = 0
         var total = 0
-        var tooLarge = false
+        fun skip(path: String, reason: SkipReason) {
+            if (skipped.size < 500) skipped.add(SkippedFile(path, reason)) else omitted++
+        }
         ReadAction.run<RuntimeException> {
             if (project.isDisposed) return@run
             ProjectFileIndex.getInstance(project).iterateContent { file ->
                 if (cancelled()) return@iterateContent false
-                val path = eligiblePath(file) ?: return@iterateContent true
-                val document = fileDocuments.getDocument(file) ?: return@iterateContent true
+                if (file.isDirectory) return@iterateContent true
+                val path = relativePath(file) ?: file.name
+                if (eligiblePath(file) == null) {
+                    skip(path, SkipReason.FILTERED)
+                    return@iterateContent true
+                }
+                val document = fileDocuments.getDocument(file)
+                if (document == null) {
+                    skip(path, SkipReason.UNREADABLE)
+                    return@iterateContent true
+                }
                 if (attachments.size == MAX_PROJECT_FILES || total + document.textLength > MAX_PROJECT_CHARS) {
-                    tooLarge = true
-                    return@iterateContent false
+                    skip(path, SkipReason.BUDGET)
+                    return@iterateContent true
                 }
                 total += document.textLength
-                attachments.add(ContextAttachment(path, document.text))
+                attachments.add(ContextAttachment(path, document.text, fileUrl = file.url))
                 true
             }
         }
-        return ProjectContext(attachments.sortedBy { it.path }, tooLarge)
+        return ProjectContext(attachments.sortedBy { it.path }, skipped.sortedBy { it.path }, omitted)
     }
 
-    fun editTarget(): EditTarget? {
-        val document = FileEditorManager.getInstance(project).selectedTextEditor?.document ?: return null
-        val file = fileDocuments.getFile(document) ?: return null
+    fun editTarget(editor: Editor? = currentEditor()): EditTarget? {
+        if (editor == null || editor.isDisposed) return null
+        val file = fileDocuments.getFile(editor.document) ?: return null
+        return editTarget(file)
+    }
+
+    fun editTarget(file: VirtualFile): EditTarget? {
+        val document = fileDocuments.getDocument(file) ?: return null
         val path = eligiblePath(file) ?: return null
         if (!document.isWritable || !file.isWritable || document.textLength > MAX_CHARS) return null
-        return EditTarget(file, document, ContextAttachment(path, document.text))
+        return EditTarget(file, document, ContextAttachment(path, document.text, fileUrl = file.url))
     }
 
     fun canApply(target: EditTarget): Boolean =
@@ -119,23 +192,27 @@ internal class MercuryContext(private val project: Project) {
         val eligible = files.mapNotNull { file ->
             val path = eligiblePath(file) ?: return@mapNotNull null
             val doc = fileDocuments.getDocument(file) ?: return@mapNotNull null
-            path to doc
+            Triple(file, path, doc)
         }
         var remaining = MAX_CHARS
-        eligible.forEachIndexed { index, (path, document) ->
+        eligible.forEachIndexed { index, (file, path, document) ->
             // Reserve a share for the other selected files and carry forward unused space.
             val share = remaining / (eligible.size - index)
-            val chars = document.immutableCharSequence
-            val text = chars.take(share).toString()
-            attachments.add(ContextAttachment(path, text, chars.length > text.length))
-            remaining -= text.length
+            val item = attachment(file, path, document, null, share)
+            attachments.add(item)
+            remaining -= item.text.length
         }
         return attachments
     }
 
     private fun relativePath(file: VirtualFile): String? {
         val root = ProjectFileIndex.getInstance(project).getContentRootForFile(file) ?: return null
-        return VfsUtilCore.getRelativePath(file, root, '/')
+        return relativePath(file, root)
+    }
+
+    private fun relativePath(file: VirtualFile, root: VirtualFile): String? {
+        val projectRelative = project.guessProjectDir()?.let { VfsUtilCore.getRelativePath(file, it, '/') }
+        return projectRelative ?: VfsUtilCore.getRelativePath(file, root, '/')?.let { "${root.name}/$it" }
     }
 
     private fun eligiblePath(file: VirtualFile): String? {
@@ -144,9 +221,14 @@ internal class MercuryContext(private val project: Project) {
         ) return null
         // Do not follow links outside the project or links whose labels hide sensitive files.
         if (file.canonicalFile != file) return null
-        val path = relativePath(file) ?: return null
-        return path.takeUnless { isExcludedPath(it, exclusions) }
+        val root = ProjectFileIndex.getInstance(project).getContentRootForFile(file) ?: return null
+        val path = relativePath(file, root) ?: return null
+        val rootRelative = VfsUtilCore.getRelativePath(file, root, '/') ?: return null
+        return path.takeUnless {
+            isExcludedPath(it, exclusions) || (rootRelative != it && isExcludedPath(rootRelative, exclusions))
+        }
     }
+
 }
 
 internal fun isExcludedPath(path: String, exclusions: List<String>): Boolean {
@@ -175,14 +257,15 @@ internal fun batchProjectContext(attachments: List<ContextAttachment>): List<Lis
     val partLimit = MercuryContext.MAX_CHARS - 256
     for (attachment in attachments) {
         val parts = attachment.text.chunked(partLimit).ifEmpty { listOf("") }
-        for ((index, text) in parts.withIndex()) {
-            val label = if (parts.size == 1) attachment.path else "${attachment.path} (${index + 1}/${parts.size})"
-            val cost = text.length + label.length + 32
+        var firstLine = attachment.firstLine
+        for (text in parts) {
+            val cost = text.length + attachment.path.length + 32
             if (batches.isEmpty() || used + cost > MercuryContext.MAX_CHARS) {
                 batches.add(mutableListOf())
                 used = 0
             }
-            batches.last().add(ContextAttachment(label, text))
+            batches.last().add(attachment.copy(text = text, firstLine = firstLine))
+            firstLine += text.count { it == '\n' }
             used += cost
         }
     }

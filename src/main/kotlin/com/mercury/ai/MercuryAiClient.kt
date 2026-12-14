@@ -24,6 +24,7 @@ interface StreamListener {
     fun onDelta(text: String)
     fun onDone()
     fun onError(message: String)
+    fun onFailure(failure: ApiFailure) = onError(failure.detail)
 }
 
 /** Lets the caller stop a running request. */
@@ -59,7 +60,7 @@ class StreamHandle {
     }
 }
 
-private class ProviderException(message: String) : Exception(message)
+private class ProviderException(message: String, val status: Int? = null) : Exception(message)
 
 object MercuryAiClient {
     private val http: HttpClient by lazy {
@@ -84,7 +85,7 @@ object MercuryAiClient {
             val timeout = deadlineExecutor.schedule({
                 if (finished.compareAndSet(false, true) && !handle.cancelled) {
                     handle.cancel()
-                    listener.onError("Provider request timed out.")
+                    listener.onFailure(ApiFailure(FailureKind.TIMEOUT, ""))
                 }
             }, 120, TimeUnit.SECONDS)
 
@@ -93,8 +94,10 @@ object MercuryAiClient {
                 if (finished.compareAndSet(false, true) && !handle.cancelled) listener.onDone()
             } catch (e: Exception) {
                 if (finished.compareAndSet(false, true) && !handle.cancelled) {
-                    val detail = e.cause?.message ?: e.message ?: e.javaClass.simpleName
-                    listener.onError(redact(detail, config.apiKey))
+                    val cause = e.cause ?: e
+                    val status = (cause as? ProviderException)?.status
+                    val detail = cause.message ?: cause.javaClass.simpleName
+                    listener.onFailure(ApiFailure(classifyApiFailure(status, detail, cause), redact(detail, config.apiKey), status))
                 }
             } finally {
                 timeout.cancel(false)
@@ -121,7 +124,7 @@ object MercuryAiClient {
             if (handle.cancelled) return
             if (response.statusCode() !in 200..299) {
                 val detail = String(body.readNBytes(4096), StandardCharsets.UTF_8)
-                throw ProviderException(describeError(response.statusCode(), detail))
+                throw ProviderException(describeError(detail), response.statusCode())
             }
             readProviderStream(config.provider, body, { handle.cancelled }, listener::onDelta)
         }
@@ -148,6 +151,7 @@ object MercuryAiClient {
                     onDelta(frame.text)
                 }
                 completed = completed || frame.complete
+                if (frame.limitReached) throw ProviderException("Provider response exceeded its output limit.")
                 if (frame.terminal) break
             }
             if (line == null) break
@@ -213,7 +217,8 @@ object MercuryAiClient {
     private data class Frame(
         val text: String? = null,
         val complete: Boolean = false,
-        val terminal: Boolean = false
+        val terminal: Boolean = false,
+        val limitReached: Boolean = false
     )
 
     private fun parseFrame(provider: MercuryProvider, data: String): Frame {
@@ -222,7 +227,7 @@ object MercuryAiClient {
         }
         val obj = runCatching { JsonParser.parseString(data).asJsonObject }.getOrNull()
             ?: throw ProviderException("Provider returned an invalid streaming event.")
-        if (obj.has("error")) throw ProviderException(errorText(obj))
+        if (obj.has("error")) throw ProviderException(describeError(data))
         return when (provider) {
             MercuryProvider.OPENAI -> {
                 val choices = obj.getAsJsonArray("choices")
@@ -231,8 +236,7 @@ object MercuryAiClient {
                 val delta = choice.getAsJsonObject("delta")
                 val content = delta?.get("content")?.takeIf { it.isJsonPrimitive }?.asString
                 val reason = choice.get("finish_reason")?.takeUnless { it.isJsonNull }?.asString
-                if (reason == "length") throw ProviderException("Provider response exceeded its output limit.")
-                Frame(text = content, complete = reason != null)
+                Frame(text = content, complete = reason != null, limitReached = reason == "length")
             }
             MercuryProvider.ANTHROPIC -> when (obj.get("type")?.asString) {
                 "content_block_delta" -> {
@@ -265,13 +269,12 @@ object MercuryAiClient {
         return "Provider error"
     }
 
-    private fun describeError(status: Int, body: String): String {
-        val detail = try {
-            val json = JsonParser.parseString(body)
-            if (json.isJsonObject) errorText(json.asJsonObject) else body.take(200)
-        } catch (_: Exception) {
-            body.take(200)
+    private fun describeError(body: String): String {
+        val json = runCatching { JsonParser.parseString(body).asJsonObject }.getOrNull() ?: return body.take(200)
+        val error = json.get("error")?.takeIf { it.isJsonObject }?.asJsonObject
+        val code = listOf("code", "type").firstNotNullOfOrNull { field ->
+            error?.get(field)?.takeIf { it.isJsonPrimitive }?.asString
         }
-        return "HTTP $status: $detail"
+        return listOfNotNull(code, errorText(json)).joinToString(" · ")
     }
 }

@@ -17,5 +17,14 @@
                 anchor="right"
                 factoryClass="com.mercury.ai.MercuryToolWindowFactory"/>
     </extensions>
+    <actions>
+        <group id="MercuryAI.Editor" text="Mercury AI" popup="true">
+            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+            <action id="MercuryAI.Editor.Explain" class="com.mercury.ai.MercuryEditorAction$Explain" text="Explain Code"/>
+            <action id="MercuryAI.Editor.Review" class="com.mercury.ai.MercuryEditorAction$Review" text="Find Potential Bugs"/>
+            <action id="MercuryAI.Editor.Tests" class="com.mercury.ai.MercuryEditorAction$Tests" text="Write Tests"/>
+            <action id="MercuryAI.Editor.Refactor" class="com.mercury.ai.MercuryEditorAction$Refactor" text="Suggest Refactoring"/>
+        </group>
+    </actions>
 </idea-plugin>
 
