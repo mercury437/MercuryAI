@@ -1,61 +1,39 @@
 # Mercury AI
 
-AI coding assistant plugin for JetBrains PyCharm.
+Mercury AI is a coding assistant for JetBrains PyCharm and IntelliJ IDEA. It uses an API key from your chosen provider and opens in the **Mercury AI** tool window.
 
-## Current status
+## Install in PyCharm or IntelliJ IDEA
 
-The core Mercury AI plugin functionality and interface are implemented:
+1. Download the Mercury AI ZIP from the release or a successful **Build and verify Mercury AI** workflow run. If you download the workflow artifact, extract the outer archive to find the plugin ZIP.
+2. Open **Settings → Plugins**, open the gear menu, and choose **Install Plugin from Disk**. Select the plugin ZIP. Restart the IDE if prompted.
+3. Open **Mercury AI → Settings**. Select an OpenAI-compatible provider or Anthropic, enter the Base URL and a model available to your account, and add your API key. Use **Test connection**, then **Save**. Optionally set a temperature from 0 to 1 and an output limit from 64 to 32,768 tokens. Leave temperature blank if the selected model does not accept it.
+4. Open **Chat** and send a message. The default request context is **No files**.
 
-- Kotlin-based IntelliJ Platform plugin with a right-side Mercury AI tool window.
-- Custom dark UI with a dedicated design system, purple accent colors, styled components and navigation.
-- Six interface sections: Chat, Analyze, Fix, Generate, Context and Settings.
-- AI chat with streaming responses, allowing generated text to appear progressively.
-- Support for Anthropic and OpenAI-compatible API providers.
-- Configurable AI provider, model, Base URL and API key.
-- API key protection using the IDE's secure password storage (PasswordSafe).
-- Connection testing with provider status and error reporting.
-- Ability to stop an ongoing AI response.
-- Multiple chat sessions with persistent project-level storage.
-- Chat management: create, switch, rename and delete conversations.
-- Message rendering with Markdown support, including headings, lists, quotes, inline formatting and code blocks.
-- Copy message content to the clipboard.
-- Automatic inclusion of the currently open editor file and selected code fragment in AI requests.
-- Sensitive files, including `.env`, are excluded from context attachment.
-- English and Russian interface language support.
-- Background processing for AI requests to keep the IDE responsive.
+Use the Base URL for the service, without the final request path. For example, use `https://api.openai.com/v1` for OpenAI or `https://api.anthropic.com` for Anthropic. Remote services require HTTPS. Local servers on a loopback address can use HTTP. If you upgrade from a development build with a shared key, enter the key again for your provider and URL.
 
-## Development environment
+## Work with code
 
-- Target IDE: PyCharm Professional 2023.3 baseline.
-- Language: Kotlin.
-- Gradle: 9.x.
-- Gradle JVM / Kotlin toolchain: Java 17.
-- Kotlin Gradle Plugin: 2.2.21.
-- IntelliJ Platform Gradle Plugin: 2.20.1.
-- Development platform: IntelliJ IDEA Community 2023.3.4.
-- Plugin ID: `com.mercury.ai`.
-- Current plugin version: `0.1.0`.
-- Minimum supported IntelliJ Platform build: `233` (2023.3).
+| Tab | What it does |
+| --- | --- |
+| Chat | Streams replies, renders Markdown and highlighted code, can stop or regenerate the latest reply, and keeps conversations in the project workspace. |
+| Analyze | Reviews the current file, an editor selection, the project files you chose in Context, or the whole project in batches. |
+| Generate | Generates code, tests, or documentation from your instructions and any attached context. Copy the result when ready. |
+| Fix | Proposes a fix or refactor for the current file. Review the diff, then apply or dismiss the proposal. Applied edits support IDE Undo. Mercury asks for a fresh proposal if the file changed. |
+| Context | Selects up to eight project files and saves project-relative exclusion patterns. Individual requests attach up to 15,000 characters. Whole-project analysis splits eligible text into batches and supports up to 150 files and 180,000 characters per review. |
+| Settings | Configures the provider, API endpoint, model, key, and interface language. |
 
-The plugin currently targets the IntelliJ Platform 2023.3 baseline. Compatibility with newer PyCharm releases will be checked using the Plugin Verifier.
+## Data and privacy
 
-## Next steps
+- The provider configured in Settings receives your prompt and any code you confirm in the preview. Chat also sends up to 30 recent eligible messages from the active conversation. Test connection sends a short test prompt.
+- Mercury limits attachments to eligible project files. It excludes common credential files and directories, such as `.env` and `.ssh`, and honors the project exclusions in Context. Review the preview to catch sensitive code before sending.
+- API keys are stored in the IDE's PasswordSafe and scoped to the provider and Base URL. The IDE stores chat history and project exclusions in the project's workspace data. To clear chat history, use the chat menu in Mercury AI.
+- Your provider's terms cover any data you send to its service. Clearing local history does not remove data already sent to a provider.
 
-1. Build and test the current plugin in a development version of PyCharm.
-2. Complete and integrate the Chat, Analyze, Fix, Generate and Context workflows.
-3. Implement AI-powered code analysis and error detection.
-4. Add code generation and automated code improvement.
-5. Introduce code change previews with Apply / Dismiss functionality.
-6. Improve project-wide context awareness and file selection.
-7. Refine the interface and overall user experience.
-8. Perform compatibility testing with newer JetBrains IDE versions.
-9. Prepare the first public beta release.
+## Build and verify
 
-## Security
-
-- Never commit API keys, access tokens or `.env` files.
-- Provider credentials are stored locally using the IDE's secure PasswordSafe storage.
-- Sensitive files are excluded from automatically attached editor context.
-- API credentials are not stored directly in project source files.
-
-Mercury AI is currently under active development. The first public beta will follow additional implementation, testing and compatibility checks.
+- Java 17 toolchain, Gradle Wrapper 9.2.1, and Kotlin 2.2.21.
+- Plugin ID `com.mercury.ai`. The build targets PyCharm 2023.3, platform build 233.
+- Use `./gradlew test buildPlugin` on macOS and Linux, or `gradlew.bat test buildPlugin` on Windows. The plugin ZIP is in `build/distributions/`.
+- Use `./gradlew runIde` for a PyCharm sandbox or `./gradlew runIde -PdevelopmentIde=idea` for IntelliJ IDEA.
+- Use `./gradlew verifyPlugin` for the minimum and current versions of both IDEs configured in `build.gradle.kts`. CI starts Gradle on Java 21 for this job and makes the Java 17 compilation toolchain available. Override the newer targets with `-PcurrentPyCharm=<version>` or `-PcurrentIdea=<version>`.
+- See [release notes](CHANGELOG.md) for the contents of the beta and [report issues on GitHub](https://github.com/mercury437/MercuryAI/issues).

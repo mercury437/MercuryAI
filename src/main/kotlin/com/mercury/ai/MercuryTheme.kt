@@ -1,5 +1,6 @@
 package com.mercury.ai
 
+import com.intellij.ui.scale.JBUIScale
 import com.intellij.util.ui.JBUI
 import java.awt.Color
 import java.awt.Font
@@ -38,7 +39,7 @@ internal object MercuryTheme {
 
     // --- Typography (kit: display 24, section 16, body 13, code 12) ----------------
     fun font(size: Float, style: Int = Font.PLAIN): Font =
-        JBUI.Fonts.label().deriveFont(style, JBUI.scale(size))
+        JBUI.Fonts.label().deriveFont(style, JBUIScale.scale(size))
 
     fun alpha(color: Color, alpha: Int): Color = Color(color.red, color.green, color.blue, alpha)
 }

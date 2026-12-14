@@ -17,8 +17,11 @@ import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
 import java.awt.Insets
 import java.awt.LayoutManager
+import java.awt.Rectangle
+import java.awt.event.ActionEvent
 import java.awt.event.FocusAdapter
 import java.awt.event.FocusEvent
+import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.geom.Arc2D
@@ -26,14 +29,26 @@ import java.awt.geom.Ellipse2D
 import java.awt.geom.Line2D
 import java.awt.geom.Path2D
 import java.awt.geom.RoundRectangle2D
+import javax.accessibility.Accessible
+import javax.accessibility.AccessibleContext
+import javax.accessibility.AccessibleRole
+import javax.swing.AbstractAction
+import javax.swing.DefaultListCellRenderer
 import javax.swing.Icon
+import javax.swing.JComboBox
 import javax.swing.JComponent
 import javax.swing.JLabel
 import javax.swing.JPanel
+import javax.swing.KeyStroke
+import javax.swing.JButton
+import javax.swing.JList
 import javax.swing.JTextArea
 import javax.swing.JTextField
 import javax.swing.SwingConstants
 import javax.swing.SwingUtilities
+import javax.swing.plaf.basic.BasicArrowButton
+import javax.swing.plaf.basic.BasicComboBoxUI
+import javax.swing.text.JTextComponent
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.sin
@@ -278,7 +293,7 @@ internal class MercuryButton(
     glyph: Glyph? = null,
     private val kind: Kind = Kind.SECONDARY,
     private val glyphSize: Int = 16
-) : JComponent() {
+) : JComponent(), Accessible {
     enum class Kind { PRIMARY, SECONDARY, GHOST, CHIP, NAV }
 
     var label: String? = label
@@ -305,8 +320,19 @@ internal class MercuryButton(
 
     init {
         isOpaque = false
-        isFocusable = false
+        isFocusable = true
         cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+        getInputMap(WHEN_FOCUSED).put(KeyStroke.getKeyStroke(KeyEvent.VK_SPACE, 0), "mercury-activate")
+        getInputMap(WHEN_FOCUSED).put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), "mercury-activate")
+        actionMap.put("mercury-activate", object : AbstractAction() {
+            override fun actionPerformed(e: ActionEvent?) {
+                if (isEnabled) action()
+            }
+        })
+        addFocusListener(object : FocusAdapter() {
+            override fun focusGained(e: FocusEvent) = repaint()
+            override fun focusLost(e: FocusEvent) = repaint()
+        })
         font = MercuryTheme.font(12f, if (kind == Kind.PRIMARY || kind == Kind.NAV) Font.BOLD else Font.PLAIN)
         addMouseListener(object : MouseAdapter() {
             override fun mouseEntered(e: MouseEvent) {
@@ -320,9 +346,22 @@ internal class MercuryButton(
             }
 
             override fun mouseReleased(e: MouseEvent) {
-                if (isEnabled && contains(e.point)) action()
+                if (isEnabled && contains(e.point) && SwingUtilities.isLeftMouseButton(e)) {
+                    requestFocusInWindow()
+                    action()
+                }
             }
         })
+    }
+
+    override fun getAccessibleContext(): AccessibleContext {
+        if (accessibleContext == null) {
+            accessibleContext = object : AccessibleJComponent() {
+                override fun getAccessibleRole(): AccessibleRole = AccessibleRole.PUSH_BUTTON
+                override fun getAccessibleName(): String? = super.getAccessibleName() ?: label ?: toolTipText
+            }
+        }
+        return accessibleContext
     }
 
     override fun getPreferredSize(): Dimension {
@@ -382,6 +421,10 @@ internal class MercuryButton(
             val shape = RoundRectangle2D.Double(0.5, 0.5, width - 1.0, height - 1.0, arcPx, arcPx)
             fill?.let { g2.color = it; g2.fill(shape) }
             line?.let { g2.color = it; g2.draw(shape) }
+            if (hasFocus()) {
+                g2.color = if (kind == Kind.PRIMARY) Color.WHITE else t.mercury
+                g2.draw(RoundRectangle2D.Double(2.5, 2.5, width - 5.0, height - 5.0, arcPx, arcPx))
+            }
 
             g2.font = font
             val fm = g2.fontMetrics
@@ -546,4 +589,48 @@ internal fun fieldBox(caption: JLabel, field: JTextField): JPanel {
 /** Runs [block] on a pooled background thread. */
 internal fun inBackground(block: () -> Unit) {
     ApplicationManager.getApplication().executeOnPooledThread(Runnable { block() })
+}
+
+internal fun JTextComponent.useMercuryColors() {
+    background = MercuryTheme.inputFill
+    foreground = MercuryTheme.text
+    selectedTextColor = MercuryTheme.text
+    selectionColor = MercuryTheme.mercuryLine
+    caretColor = MercuryTheme.text
+    font = MercuryTheme.font(12f)
+    border = JBUI.Borders.empty(7, 9)
+}
+
+internal fun JComboBox<String>.useMercuryColors() {
+    background = MercuryTheme.inputFill
+    foreground = MercuryTheme.text
+    font = MercuryTheme.font(12f)
+    setUI(object : BasicComboBoxUI() {
+        override fun createArrowButton(): JButton =
+            BasicArrowButton(SwingConstants.SOUTH, MercuryTheme.inputFill, MercuryTheme.border, MercuryTheme.muted, MercuryTheme.inputFill)
+
+        override fun paintCurrentValueBackground(g: Graphics, bounds: Rectangle, hasFocus: Boolean) {
+            g.color = if (hasFocus) MercuryTheme.mercuryLine else MercuryTheme.inputFill
+            g.fillRect(bounds.x, bounds.y, bounds.width, bounds.height)
+        }
+
+        override fun paintCurrentValue(g: Graphics, bounds: Rectangle, hasFocus: Boolean) {
+            val value = comboBox.renderer.getListCellRendererComponent(listBox, comboBox.selectedItem, -1, hasFocus, false)
+            currentValuePane.paintComponent(g, value, comboBox, bounds.x, bounds.y, bounds.width, bounds.height, true)
+        }
+    })
+    background = MercuryTheme.inputFill
+    foreground = MercuryTheme.text
+    border = JBUI.Borders.customLine(MercuryTheme.border)
+    renderer = object : DefaultListCellRenderer() {
+        override fun getListCellRendererComponent(
+            list: JList<*>?, value: Any?, index: Int, isSelected: Boolean, cellHasFocus: Boolean
+        ): Component {
+            super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus)
+            foreground = MercuryTheme.text
+            background = if (isSelected) MercuryTheme.mercuryLine else MercuryTheme.inputFill
+            border = JBUI.Borders.empty(5, 8)
+            return this
+        }
+    }
 }

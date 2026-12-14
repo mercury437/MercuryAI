@@ -5,7 +5,7 @@
     <vendor>MercuryAI</vendor>
 
     <description><![CDATA[
-        Mercury AI is an AI-powered coding assistant for JetBrains PyCharm.
+        Mercury AI is an AI-powered coding assistant for JetBrains PyCharm and IntelliJ IDEA.
         It provides an integrated chat interface for AI-assisted development.
     ]]></description>
 

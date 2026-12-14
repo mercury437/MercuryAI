@@ -20,6 +20,9 @@ class MercuryChatStore : PersistentStateComponent<MercuryChatStore.State> {
 
         @JvmField
         var activeChatId: String = ""
+
+        @JvmField
+        var contextExclusions: MutableList<String> = mutableListOf()
     }
 
     class Chat {
@@ -39,6 +42,9 @@ class MercuryChatStore : PersistentStateComponent<MercuryChatStore.State> {
 
         @JvmField
         var text: String = ""
+
+        @JvmField
+        var includeInRequest: Boolean = true
     }
 
     private var state = State()
@@ -70,6 +76,7 @@ class MercuryChatStore : PersistentStateComponent<MercuryChatStore.State> {
             messages.add(Message().apply {
                 author = "Mercury"
                 text = greeting
+                includeInRequest = false
             })
         }
         state.chats.add(chat)
@@ -88,11 +95,29 @@ class MercuryChatStore : PersistentStateComponent<MercuryChatStore.State> {
     }
 
     fun deleteChat(id: String) {
-        if (state.chats.size <= 1) return
         state.chats.removeAll { it.id == id }
         if (state.activeChatId == id) {
-            state.activeChatId = state.chats.first().id
+            state.activeChatId = state.chats.firstOrNull()?.id.orEmpty()
         }
+    }
+
+    fun clearHistory() {
+        state.chats.clear()
+        state.activeChatId = ""
+    }
+
+    var contextExclusions: List<String>
+        get() = state.contextExclusions.toList()
+        set(value) {
+            state.contextExclusions = value.toMutableList()
+        }
+
+    fun resetLastResponse(chatId: String): Boolean {
+        val chat = state.chats.firstOrNull { it.id == chatId } ?: return false
+        if (chat.messages.none { it.author != "Mercury" }) return false
+        if (chat.messages.lastOrNull()?.author == "Mercury") chat.messages.removeAt(chat.messages.lastIndex)
+        addMessage(chatId, "Mercury", "", includeInRequest = false)
+        return true
     }
 
     fun lastMessage(chatId: String): Message? =
@@ -102,11 +127,12 @@ class MercuryChatStore : PersistentStateComponent<MercuryChatStore.State> {
         lastMessage(chatId)?.text = text
     }
 
-    fun addMessage(chatId: String, author: String, text: String) {
+    fun addMessage(chatId: String, author: String, text: String, includeInRequest: Boolean = true) {
         val chat = state.chats.firstOrNull { it.id == chatId } ?: return
         chat.messages.add(Message().apply {
             this.author = author
             this.text = text
+            this.includeInRequest = includeInRequest
         })
     }
 }

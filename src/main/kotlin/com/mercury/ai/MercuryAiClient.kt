@@ -12,6 +12,10 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.charset.StandardCharsets
 import java.time.Duration
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class ChatTurn(val role: String, val content: String)
 
@@ -24,28 +28,34 @@ interface StreamListener {
 
 /** Lets the caller stop a running request. */
 class StreamHandle {
+    private val stopped = AtomicBoolean()
+
+    val cancelled: Boolean get() = stopped.get()
+
     @Volatile
-    var cancelled: Boolean = false
-        private set
+    private var request: CompletableFuture<*>? = null
 
     @Volatile
     private var stream: InputStream? = null
 
-    internal fun attach(stream: InputStream) {
+    internal fun attachRequest(request: CompletableFuture<*>) {
+        this.request = request
+        if (cancelled) request.cancel(true)
+    }
+
+    internal fun attachStream(stream: InputStream) {
         this.stream = stream
-        if (cancelled) closeQuietly()
+        if (cancelled) closeStream()
     }
 
     fun cancel() {
-        cancelled = true
-        closeQuietly()
+        stopped.set(true)
+        request?.cancel(true)
+        closeStream()
     }
 
-    private fun closeQuietly() {
-        try {
-            stream?.close()
-        } catch (_: Exception) {
-        }
+    private fun closeStream() {
+        runCatching { stream?.close() }
     }
 }
 
@@ -56,19 +66,38 @@ object MercuryAiClient {
         HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build()
     }
 
+    private val deadlineExecutor = ScheduledThreadPoolExecutor(1) { task ->
+        Thread(task, "Mercury AI request timeout").apply { isDaemon = true }
+    }.apply { removeOnCancelPolicy = true }
+
     fun stream(
         config: ProviderConfig,
         system: String,
         turns: List<ChatTurn>,
         listener: StreamListener,
         handle: StreamHandle = StreamHandle(),
-        maxTokens: Int = 4096
+        maxTokens: Int = config.maxTokens
     ): StreamHandle {
         inBackground {
+            if (handle.cancelled) return@inBackground
+            val finished = AtomicBoolean()
+            val timeout = deadlineExecutor.schedule({
+                if (finished.compareAndSet(false, true) && !handle.cancelled) {
+                    handle.cancel()
+                    listener.onError("Provider request timed out.")
+                }
+            }, 120, TimeUnit.SECONDS)
+
             try {
                 run(config, system, turns, maxTokens, handle, listener)
+                if (finished.compareAndSet(false, true) && !handle.cancelled) listener.onDone()
             } catch (e: Exception) {
-                if (!handle.cancelled) listener.onError(e.message ?: e.javaClass.simpleName)
+                if (finished.compareAndSet(false, true) && !handle.cancelled) {
+                    val detail = e.cause?.message ?: e.message ?: e.javaClass.simpleName
+                    listener.onError(redact(detail, config.apiKey))
+                }
+            } finally {
+                timeout.cancel(false)
             }
         }
         return handle
@@ -82,37 +111,51 @@ object MercuryAiClient {
         handle: StreamHandle,
         listener: StreamListener
     ) {
-        val request = buildRequest(config, system, turns, maxTokens)
-        val response = http.send(request, HttpResponse.BodyHandlers.ofInputStream())
-        handle.attach(response.body())
         if (handle.cancelled) return
-
-        if (response.statusCode() !in 200..299) {
-            val body = response.body().bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
-            listener.onError(describeError(response.statusCode(), body))
-            return
-        }
-
-        BufferedReader(InputStreamReader(response.body(), StandardCharsets.UTF_8)).use { reader ->
-            while (true) {
-                val line = reader.readLine() ?: break
-                if (handle.cancelled) return
-                if (!line.startsWith("data:")) continue
-                val data = line.removePrefix("data:").trim()
-                if (data.isEmpty()) continue
-                if (data == "[DONE]") break
-                val text = try {
-                    parseDelta(config.provider, data)
-                } catch (e: ProviderException) {
-                    listener.onError(e.message ?: "Provider error")
-                    return
-                } catch (_: Exception) {
-                    null // not a delta we understand; skip the line
-                }
-                if (!text.isNullOrEmpty()) listener.onDelta(text)
+        val request = buildRequest(config, system, turns, maxTokens)
+        val pending = http.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream())
+        handle.attachRequest(pending)
+        val response = pending.get()
+        response.body().use { body ->
+            handle.attachStream(body)
+            if (handle.cancelled) return
+            if (response.statusCode() !in 200..299) {
+                val detail = String(body.readNBytes(4096), StandardCharsets.UTF_8)
+                throw ProviderException(describeError(response.statusCode(), detail))
             }
+            readProviderStream(config.provider, body, { handle.cancelled }, listener::onDelta)
         }
-        if (!handle.cancelled) listener.onDone()
+    }
+
+    internal fun readProviderStream(
+        provider: MercuryProvider,
+        stream: InputStream,
+        isCancelled: () -> Boolean,
+        onDelta: (String) -> Unit
+    ) {
+        val reader = BufferedReader(InputStreamReader(stream, StandardCharsets.UTF_8))
+        val event = mutableListOf<String>()
+        var completed = false
+        var receivedText = false
+        while (!isCancelled()) {
+            val line = reader.readLine()
+            if (line.isNullOrEmpty() && event.isNotEmpty()) {
+                val data = event.joinToString("\n")
+                event.clear()
+                val frame = parseFrame(provider, data)
+                if (!frame.text.isNullOrEmpty()) {
+                    receivedText = true
+                    onDelta(frame.text)
+                }
+                completed = completed || frame.complete
+                if (frame.terminal) break
+            }
+            if (line == null) break
+            if (line.startsWith("data:")) event.add(line.removePrefix("data:").removePrefix(" "))
+        }
+        if (isCancelled()) return
+        if (!completed) throw ProviderException("Provider stream ended before completion.")
+        if (!receivedText) throw ProviderException("Provider returned no text.")
     }
 
     private fun buildRequest(
@@ -121,9 +164,10 @@ object MercuryAiClient {
         turns: List<ChatTurn>,
         maxTokens: Int
     ): HttpRequest {
-        val base = config.baseUrl.trim().trimEnd('/')
+        val base = checkNotNull(normalizedBaseUrl(config.baseUrl))
         val messages = JsonArray()
         val body = JsonObject()
+        config.temperature?.let { body.addProperty("temperature", it) }
         val builder: HttpRequest.Builder
 
         when (config.provider) {
@@ -132,6 +176,8 @@ object MercuryAiClient {
                 turns.forEach { messages.add(message(it.role, it.content)) }
                 body.addProperty("model", config.model.trim())
                 body.addProperty("stream", true)
+                val tokenField = if (URI(base).host == "api.openai.com") "max_completion_tokens" else "max_tokens"
+                body.addProperty(tokenField, maxTokens)
                 body.add("messages", messages)
                 builder = HttpRequest.newBuilder(URI.create("$base/chat/completions"))
                 if (config.apiKey.isNotBlank()) builder.header("Authorization", "Bearer ${config.apiKey.trim()}")
@@ -164,29 +210,50 @@ object MercuryAiClient {
         return obj
     }
 
-    private fun parseDelta(provider: MercuryProvider, data: String): String? {
-        val json = JsonParser.parseString(data)
-        if (!json.isJsonObject) return null
-        val obj = json.asJsonObject
+    private data class Frame(
+        val text: String? = null,
+        val complete: Boolean = false,
+        val terminal: Boolean = false
+    )
+
+    private fun parseFrame(provider: MercuryProvider, data: String): Frame {
+        if (provider == MercuryProvider.OPENAI && data.trim() == "[DONE]") {
+            return Frame(complete = true, terminal = true)
+        }
+        val obj = runCatching { JsonParser.parseString(data).asJsonObject }.getOrNull()
+            ?: throw ProviderException("Provider returned an invalid streaming event.")
+        if (obj.has("error")) throw ProviderException(errorText(obj))
         return when (provider) {
             MercuryProvider.OPENAI -> {
-                if (obj.has("error")) throw ProviderException(errorText(obj))
                 val choices = obj.getAsJsonArray("choices")
-                if (choices == null || choices.size() == 0) return null
-                val delta = choices.get(0).asJsonObject.getAsJsonObject("delta") ?: return null
-                val content = delta.get("content")
-                if (content != null && content.isJsonPrimitive) content.asString else null
+                if (choices == null || choices.size() == 0) return Frame()
+                val choice = choices.get(0).asJsonObject
+                val delta = choice.getAsJsonObject("delta")
+                val content = delta?.get("content")?.takeIf { it.isJsonPrimitive }?.asString
+                val reason = choice.get("finish_reason")?.takeUnless { it.isJsonNull }?.asString
+                if (reason == "length") throw ProviderException("Provider response exceeded its output limit.")
+                Frame(text = content, complete = reason != null)
             }
             MercuryProvider.ANTHROPIC -> when (obj.get("type")?.asString) {
                 "content_block_delta" -> {
                     val delta = obj.getAsJsonObject("delta")
-                    if (delta?.get("type")?.asString == "text_delta") delta.get("text")?.asString else null
+                    Frame(text = delta?.takeIf { it.get("type")?.asString == "text_delta" }?.get("text")?.asString)
                 }
+                "message_delta" -> {
+                    if (obj.getAsJsonObject("delta")?.get("stop_reason")?.asString == "max_tokens") {
+                        throw ProviderException("Provider response exceeded its output limit.")
+                    }
+                    Frame()
+                }
+                "message_stop" -> Frame(complete = true, terminal = true)
                 "error" -> throw ProviderException(errorText(obj))
-                else -> null
+                else -> Frame()
             }
         }
     }
+
+    private fun redact(detail: String, key: String): String =
+        (if (key.isBlank()) detail else detail.replace(key.trim(), "[redacted]")).take(400)
 
     private fun errorText(obj: JsonObject): String {
         val error = obj.get("error") ?: return "Provider error"

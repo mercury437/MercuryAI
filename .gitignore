@@ -29,6 +29,7 @@ replay_pid*
 # IDE and build output
 .idea/
 .gradle/
+.intellijPlatform/
 build/
 out/
 
