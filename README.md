@@ -22,6 +22,10 @@ Use the Base URL for the service, without the final request path. For example, u
 | Context | Selects up to eight project files and saves project-relative exclusion patterns. Individual requests attach up to 15,000 characters. Whole-project analysis splits eligible text into batches and supports up to 150 files and 180,000 characters per review. |
 | Settings | Configures the provider, API endpoint, model, key, and interface language. |
 
+## Screenshots
+
+[Chat and code highlighting](docs/screenshots/mercury-chat.png) · [Project context](docs/screenshots/mercury-context.png)
+
 ## Data and privacy
 
 - The provider configured in Settings receives your prompt and any code you confirm in the preview. Chat also sends up to 30 recent eligible messages from the active conversation. Test connection sends a short test prompt.
